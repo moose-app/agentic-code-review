@@ -67,7 +67,8 @@ It only runs when all of these hold, and otherwise the review uses `changed_file
 
 If the clone, a model call or a tool setup fails, or `max_wall_clock_sec` passes, the block is empty and the review
 runs diff-only. `max_iterations`, `max_total_tokens` and `max_wall_clock_sec` bound one run; a repository may lower
-them, never above the host's `*_cap` values. In per-commit review the PR is explored once and the notes are reused
+them, never above the host's `*_cap` values. A [headless review](../usage-guide/headless_review.md) has no worker timeout to
+respect, so it sets its own time limit. In per-commit review the PR is explored once and the notes are reused
 for every commit.
 
 `code_search` needs the `rg` binary on `PATH`, and the codegraph tools need `codegraph`. A tool whose binary is
@@ -76,12 +77,12 @@ add latency before the review call, and the review still has to finish within th
 
 ### Docker images
 
-The `github_app` and `gitlab_webhook` targets of `docker/Dockerfile` include
+The `github_app`, `gitlab_webhook` and `headless` targets of `docker/Dockerfile` include
 [ripgrep](https://github.com/BurntSushi/ripgrep) and [codegraph](https://github.com/colbymchenry/codegraph) under
 `/opt/agentic/bin`, with codegraph telemetry turned off. Both are official release builds for `linux/amd64` and
-`linux/arm64`, pinned by version and SHA-256. codegraph adds about 300 MB to these two images. The other service
+`linux/arm64`, pinned by version and SHA-256. codegraph adds about 300 MB to these images. The other service
 images do not include the tools, because the explorer runs only on GitHub and GitLab. The tools stay idle unless
-`agentic_review.enabled` is on.
+`agentic_review.enabled` is on; the `headless` image turns it on.
 
 ```bash
 docker build -f docker/Dockerfile --target github_app -t pr-agent:github_app .

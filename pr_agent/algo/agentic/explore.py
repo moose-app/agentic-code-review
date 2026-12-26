@@ -22,6 +22,7 @@ from pr_agent.algo.review_rules import render_review_rules
 from pr_agent.algo.token_budget import clip_tokens
 from pr_agent.algo.types import EDIT_TYPE
 from pr_agent.config_loader import get_settings
+from pr_agent.headless.state import record_exploration
 from pr_agent.log import get_logger
 
 SEMAPHORE_WAIT_SEC = 5
@@ -126,6 +127,7 @@ async def build_explore_context(reviewer, files, settings: AgenticSettings) -> s
     reason = await gate_reason(reviewer, settings, model)
     if reason is not None:
         get_logger().info(f"agentic_review: explore skipped ({reason})", artifact={"outcome": f"skipped:{reason}"})
+        record_exploration({"outcome": f"skipped:{reason}"})
         return None
     run = get_agentic_run(reviewer)
     async with run.lock:
@@ -136,6 +138,7 @@ async def build_explore_context(reviewer, files, settings: AgenticSettings) -> s
             await asyncio.wait_for(semaphore.acquire(), SEMAPHORE_WAIT_SEC)
         except TimeoutError:
             get_logger().info("agentic_review: explore skipped (busy)", artifact={"outcome": "skipped:busy"})
+            record_exploration({"outcome": "skipped:busy"})
             return None
         started = time.monotonic()
         stats = {"producer": "explore", "outcome": "ok"}
@@ -154,6 +157,7 @@ async def build_explore_context(reviewer, files, settings: AgenticSettings) -> s
             semaphore.release()
             stats["wall_clock_sec"] = round(time.monotonic() - started, 1)
             get_logger().info("agentic_review: explore finished", artifact=stats)
+            record_exploration(stats)
         return run.notes
 
 

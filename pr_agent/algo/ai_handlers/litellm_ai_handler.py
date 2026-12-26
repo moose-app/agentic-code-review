@@ -163,6 +163,7 @@ from pr_agent.algo.token_budget import _gpt6_budget_model
 from pr_agent.algo.url_safety import with_safe_redirects
 from pr_agent.algo.utils import ReasoningEffort
 from pr_agent.config_loader import get_settings, get_verbosity_level, global_settings
+from pr_agent.headless.state import check_cost_budget, current_headless_run
 from pr_agent.log import get_logger
 from pr_agent.telemetry.llm_tracing import litellm_trace_metadata, llm_tracing_enabled
 
@@ -1994,7 +1995,8 @@ class LiteLLMAIHandler(BaseAiHandler):
         usage = _response_field(response, "usage")
 
         cost_usd = None
-        if get_settings().get("config.output_run_cost", False):
+        # A headless review always reports, and may be limited by, its cost.
+        if get_settings().get("config.output_run_cost", False) or current_headless_run() is not None:
             # The guard covers the whole cost block, not just completion_cost:
             # reading inline costs and probing usage call model_dump() on
             # provider-specific objects, and a cost estimate must never fail a
@@ -3780,6 +3782,7 @@ class LiteLLMAIHandler(BaseAiHandler):
         configured_deployment_id: str | None,
         tool_request: dict | None = None,
     ):
+        check_cost_budget()
         # This LiteLLM setting must cover PR-Agent's own diagnostics as well as
         # LiteLLM callbacks; otherwise DEBUG logs still contain the full diff.
         hide_message_logs = _message_logging_disabled(get_settings())

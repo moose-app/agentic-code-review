@@ -27,6 +27,7 @@ from pr_agent.config_security import (
 from pr_agent.custom_merge_loader import MAX_TOML_SIZE_IN_BYTES, validate_file_security
 from pr_agent.git_providers import get_git_provider_with_context
 from pr_agent.git_providers.git_provider import get_config_branch
+from pr_agent.headless.state import record_config_error
 from pr_agent.log import get_logger
 
 _MAX_EXTRA_CONFIG_BYTES = 1 * 1024 * 1024  # 1 MB cap for a remote .toml
@@ -947,6 +948,7 @@ def handle_configurations_errors(config_errors, git_provider):
                 if hosted_markdown_export.get():
                     # Preserve local diagnostics without writing to the hosting platform.
                     hosted_markdown_config_error.set(True)
+                    record_config_error()
                     get_logger().warning(
                         "Configuration error during unpublished hosted review export",
                         artifact={"category": config_type, "error": err_message},

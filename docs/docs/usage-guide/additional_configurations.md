@@ -490,10 +490,10 @@ that flush may take:
 callback_timeout_seconds = 30 # default
 ```
 
-### LLM tracing to Langfuse or OpenObserve
+### LLM tracing to Langfuse, OpenObserve or an OTLP collector
 
-PR-Agent can export each command as one trace to [Langfuse](https://langfuse.com) or
-[OpenObserve](https://openobserve.ai), over OTLP/HTTP. A trace holds:
+PR-Agent can export each command as one trace to [Langfuse](https://langfuse.com),
+[OpenObserve](https://openobserve.ai) or any OTLP/HTTP endpoint, such as an OpenTelemetry Collector. A trace holds:
 
 - a root span named `pr_agent <command>` (for example `pr_agent review`), tagged with the command and git provider,
   and with the PR URL as its session id;
@@ -534,6 +534,20 @@ openobserve_stream = "default"
 OPENOBSERVE_USER=<user email or service account>
 OPENOBSERVE_PASSWORD=<password or ingestion token>
 ```
+
+For an OpenTelemetry Collector, or any other OTLP/HTTP receiver:
+
+```toml
+[llm_tracing]
+backend = "otlp"
+otlp_endpoint = "http://otel-collector:4318" # /v1/traces is appended unless the URL already ends with it
+```
+
+An empty `otlp_endpoint` falls back to `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` (used as is), then
+`OTEL_EXPORTER_OTLP_ENDPOINT`. If the receiver needs headers, set `OTEL_EXPORTER_OTLP_HEADERS`, or
+`otlp_headers = "name=value,other=value"` in `.secrets.toml`. OTLP over gRPC is not supported here.
+
+A [headless review](headless_review.md#tracing) can also join the trace of the system that started it.
 
 The credentials can also go in the `[llm_tracing]` section of `.secrets.toml` (`langfuse_public_key`,
 `langfuse_secret_key`, `openobserve_user`, `openobserve_password`). Traces are sent to

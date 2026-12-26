@@ -24,6 +24,7 @@ from pr_agent.algo.types import EDIT_TYPE, FilePatchInfo
 from pr_agent.config_loader import get_settings
 from pr_agent.config_security import CLI_HOST_ONLY_KEYS_BY_SECTION, is_repo_host_only_key
 from pr_agent.git_providers.git_provider import GitProvider
+from pr_agent.headless.state import HeadlessRun, headless_run
 
 HAS_RG = shutil.which("rg") is not None
 
@@ -728,6 +729,15 @@ def test_repo_limits_are_clamped_to_host_caps(monkeypatch):
     assert settings.max_iterations == 12
     assert settings.max_total_tokens == 5000
     assert settings.max_wall_clock_sec == 180
+
+
+@pytest.mark.parametrize(("explore_timeout", "expected"), [(900, 900), (0, 180)])
+def test_headless_run_sets_its_own_exploration_time(explore_timeout, expected):
+    token = headless_run.set(HeadlessRun(explore_timeout_sec=explore_timeout))
+    try:
+        assert load_settings().max_wall_clock_sec == expected
+    finally:
+        headless_run.reset(token)
 
 
 @pytest.mark.parametrize("value", [["code_search", "evil"], "read_file, codegraph_explore", '["read_file"]'])

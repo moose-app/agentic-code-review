@@ -194,6 +194,18 @@ See [Agentic review context](../core-abilities/agentic_review.md).
 | `allowed_author_associations` | ["OWNER", "MEMBER", "COLLABORATOR"] | Host-only; PR author associations that may run the explorer; "*" allows all |
 
 
+## `[headless_review]` {#headless_review}
+
+See [Headless review](../usage-guide/headless_review.md).
+
+| Key | Default | Description |
+| --- | --- | --- |
+| `head_commit` | "" | full SHA to review even if the merge request moves on; empty = its current head; --head-commit overrides it |
+| `total_timeout_sec` | 1800 | whole run, in seconds; past it the run ends with a "timeout" error |
+| `explore_timeout_sec` | 600 | replaces agentic_review.max_wall_clock_sec and its cap; at most half of total_timeout_sec; 0 keeps those two |
+| `max_cost_usd` | 0 | no new model call starts once the run has cost this much, or when a call's cost is unknown; 0 = no limit |
+
+
 ## `[pr_reviewer]` — /review {#pr_reviewer-review}
 
 See [Review](../commands/review.md#configuration-options).
@@ -604,16 +616,17 @@ See [Additional configurations](../usage-guide/additional_configurations.md#buil
 
 ## `[llm_tracing]` {#llm_tracing}
 
-See [LLM tracing](../usage-guide/additional_configurations.md#llm-tracing-to-langfuse-or-openobserve).
+See [LLM tracing](../usage-guide/additional_configurations.md#llm-tracing-to-langfuse-openobserve-or-an-otlp-collector).
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `backend` | "" | "langfuse" or "openobserve" to export one trace per command (LLM calls and agentic tool calls); empty = disabled |
+| `backend` | "" | "langfuse", "openobserve" or "otlp" (any collector) to export one trace per command (LLM calls and agentic tool calls); empty = disabled |
 | `service_name` | "pr-agent" | service.name resource attribute of exported traces |
 | `environment` | "" | deployment.environment resource attribute, e.g. "production"; empty = unset |
 | `timeout` | 5 | seconds; deadline per OTLP export call |
 | `include_pr_url` | true | attach the PR URL to the command span and use it as the trace's session id |
 | `langfuse_host` | "" | Langfuse base URL; empty = the LANGFUSE_HOST env var, else https://cloud.langfuse.com; keys go in .secrets.toml or env |
+| `otlp_endpoint` | "" | OTLP/HTTP base or traces URL for backend = "otlp"; empty = the OTEL_EXPORTER_OTLP_(TRACES_)ENDPOINT env var |
 | `openobserve_url` | "" | OpenObserve base URL, e.g. "https://openobserve.example.com"; credentials go in .secrets.toml |
 | `openobserve_org` | "" | OpenObserve organization that receives the traces; empty = the OPENOBSERVE_ORG env var, else "default" |
 | `openobserve_stream` | "" | OpenObserve traces stream name; empty = the OPENOBSERVE_STREAM env var, else "default" |

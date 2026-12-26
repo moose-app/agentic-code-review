@@ -35,6 +35,7 @@ const sidebars = {
       items: [
         {type: 'doc', id: 'usage-guide/local_git_provider', label: 'Local git provider'},
         {type: 'doc', id: 'usage-guide/plain_diff_mode', label: 'Plain-diff mode'},
+        {type: 'doc', id: 'usage-guide/headless_review', label: 'Headless review'},
         {type: 'doc', id: 'installation/mosaico_server', label: 'MOSAICO A2A server'},
       ],
     },

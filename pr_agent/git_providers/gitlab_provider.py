@@ -63,6 +63,7 @@ from ..algo.review_finding_state import split_review_state_marker
 from ..algo.token_budget import clip_tokens
 from ..algo.utils import get_suggestion_fence, load_large_diff
 from ..config_loader import get_settings
+from ..headless.state import HeadCommitMismatchError, current_headless_run
 from ..log import get_logger
 from .git_provider import (
     MAX_FILES_ALLOWED_FULL,
@@ -78,6 +79,7 @@ from .git_provider import (
     get_config_branch,
     redact_credentials,
 )
+from .gitlab_read_only import block_gitlab_writes
 from .request_timeout import get_http_request_timeout, refresh_session_request_timeout
 
 
@@ -328,6 +330,9 @@ _GITLAB_ACCESS_LEVEL_REPORTER = 20
 
 class GitLabProvider(GitProvider):
     reuse_for_manual_command = True
+    supports_headless_review = True
+    _pinned_head_sha = ""  # review this commit instead of the MR's current head (headless reviews only)
+    _pinned_version: dict | None = None  # the MR version whose head is _pinned_head_sha, once loaded
 
     def get_request_policy_metadata(self, required_fields: set[str]) -> dict:
         return policy_metadata(title=self.mr.title, sender=policy_value(self.mr, "author", "username"),
@@ -372,6 +377,9 @@ class GitLabProvider(GitProvider):
         except (GitlabError, RequestException, ValueError) as e:
             get_logger().error(f"Failed to create GitLab instance: {e}")
             raise ValueError(f"Unable to authenticate with GitLab: {e}") from e
+        if (headless := current_headless_run()) is not None:
+            block_gitlab_writes(self.gl)
+            self._pinned_head_sha = headless.head_commit
         self.max_comment_chars = 65000
         self.id_project = None
         self.id_mr = None
@@ -456,9 +464,11 @@ class GitLabProvider(GitProvider):
 
         # The MR head SHA is immutable (unlike the branch, which may be force-pushed meanwhile) and is
         # reachable in the target project also for fork MRs (refs/merge-requests/<iid>/head).
+        # A pinned review skips the source branch, which may already hold later pushes.
+        source_branch = None if self._pinned_head_sha else getattr(self.mr, "source_branch", None)
         content = (
             _read_text(proj, diff_refs.get("head_sha"))
-            or _read_text(_source_project(), getattr(self.mr, "source_branch", None))
+            or _read_text(_source_project(), source_branch)
             or _read_text(proj, diff_refs.get("base_sha"))
             or _read_text(proj, getattr(self.mr, "target_branch", None))
         )
@@ -746,6 +756,8 @@ class GitLabProvider(GitProvider):
 
     def _collect_merge_request_changes(self, path: str) -> dict:
         """Collect the diff pages once, failing on unstable or not-yet-ready responses."""
+        if self._pinned_head_sha:
+            return self._collect_pinned_changes(path)
         for attempt in range(2):
             before = self.gl.http_get(path)
             try:
@@ -788,6 +800,39 @@ class GitLabProvider(GitProvider):
                 )
             return {"changes": changes, "diff_refs": diff_refs if isinstance(diff_refs, dict) else {},
                     "changes_count": changes_count}
+
+    def _collect_pinned_changes(self, path: str) -> dict:
+        """Collect the diff of the MR version whose head is the pinned commit.
+
+        GitLab keeps one version per push, and a version never changes, so later pushes do not affect the result.
+        """
+        pinned = self._pinned_head_sha
+        # Retargeting the MR adds a version with the same head; the newest (highest id) has the current base.
+        versions = self.gl.http_list(f"{path}/versions", get_all=True, per_page=100)
+        matches = (version for version in versions if version.get("head_commit_sha") == pinned)
+        match = max(matches, key=lambda version: version["id"], default=None)
+        if match is None:
+            if self.gl.http_get(path).get("sha") == pinned:
+                raise GitLabDiffNotReadyError(f"GitLab merge request {self.id_mr} has no version for its head yet")
+            raise HeadCommitMismatchError(f"Commit {pinned} was never the head of merge request {self.id_mr}.")
+        version = self.gl.http_get(f"{path}/versions/{match['id']}")
+        if version.get("head_commit_sha") != pinned:
+            raise HeadCommitMismatchError(f"GitLab returned another version than the one of commit {pinned}.")
+
+        changes, count = version.get("diffs"), str(version.get("real_size") or "")
+        # GitLab drops the files of old versions ("without_files") and truncates oversized ones ("overflow...", "N+").
+        if version.get("state") not in (None, "collected", "empty") or not isinstance(changes, list) or (
+            count and (not count.isdecimal() or len(changes) != int(count))
+        ):
+            raise IncompleteGitLabDiffError(
+                f"GitLab merge request {self.id_mr} has no complete diff for commit {pinned} "
+                f"(state {version.get('state')}, {count or 'unknown'} files)")
+        diff_refs = {"base_sha": version.get("base_commit_sha"), "start_sha": version.get("start_commit_sha"),
+                     "head_sha": pinned}
+        if changes and not diff_refs["base_sha"]:
+            raise GitLabDiffNotReadyError(f"GitLab merge request {self.id_mr} diff refs are not ready")
+        self._pinned_version = version
+        return {"changes": changes, "diff_refs": diff_refs, "changes_count": str(len(changes))}
 
     def is_supported(self, capability: str) -> bool:
         if capability == "push_code" and get_settings().config.restricted_mode:
@@ -1713,6 +1758,8 @@ class GitLabProvider(GitProvider):
             self._latest_commit_url = url
 
     def get_latest_commit_url(self):
+        if self._pinned_head_sha:
+            return f"{self._get_project_web_url()}/-/commit/{self._pinned_head_sha}"
         if (cached_url := getattr(self, "_latest_commit_url", None)) is not None:
             return cached_url
         try:
@@ -1731,6 +1778,8 @@ class GitLabProvider(GitProvider):
             if getattr(self, "diff_files", None) is not None:
                 # Keep finding state tied to the reviewed code, even if MR metadata changed.
                 head_sha = getattr(self, "_diff_head_sha", None)
+            elif self._pinned_head_sha:
+                head_sha = self._pinned_head_sha
             else:
                 diff_refs = getattr(self.mr, "diff_refs", None)
                 head_sha = diff_refs.get("head_sha") if isinstance(diff_refs, dict) else None
@@ -3587,7 +3636,12 @@ class GitLabProvider(GitProvider):
         """
         max_tokens = get_settings().get("CONFIG.MAX_COMMITS_TOKENS", None)
         try:
-            commits = list(self.mr.commits(per_page=100)._list)
+            if self._pinned_head_sha:
+                # The MR's own commit list may already hold later pushes.
+                self._get_merge_request_changes()
+                commits = (self._pinned_version or {}).get("commits") or []
+            else:
+                commits = list(self.mr.commits(per_page=100)._list)
             commit_messages_list = [commit['message'] for commit in commits]
             commit_messages_str = "\n".join([f"{i + 1}. {message}" for i, message in enumerate(commit_messages_list)])
             if commits:
@@ -3622,7 +3676,9 @@ class GitLabProvider(GitProvider):
         )
         # A file expanded from a submodule is not in this project, so link into the submodule's own.
         link = getattr(self, "_submodule_links", {}).get(relevant_file) or (
-            f"{project_web_url}/-/blob/{quote(self.mr.source_branch)}/{encoded_file}?ref_type=heads"
+            f"{project_web_url}/-/blob/{self._pinned_head_sha}/{encoded_file}"
+            if self._pinned_head_sha
+            else f"{project_web_url}/-/blob/{quote(self.mr.source_branch)}/{encoded_file}?ref_type=heads"
         )
         if relevant_line_start == -1:
             return link
