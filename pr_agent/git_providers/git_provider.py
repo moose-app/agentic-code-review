@@ -408,6 +408,8 @@ def git_credential_env(repo_url: str, base_env: dict) -> tuple[str, dict]:
 class GitProvider(ABC):
     # Keep manual-command reuse opt-in because providers can retain PR revision state.
     reuse_for_manual_command = False
+    # Whether the provider can review a pinned commit and refuse writes (pr_agent/headless).
+    supports_headless_review = False
 
     def get_request_policy_metadata(self, required_fields: set[str]) -> dict:
         """Return policy fields; None means unknown, empty values mean not applicable.
@@ -641,11 +643,13 @@ class GitProvider(ABC):
         clean_url, env = git_credential_env(clone_url, base_env)
         deadline = time.monotonic() + timeout_sec
 
+        from pr_agent.algo.agentic.sandbox import run_tracked  # that package imports the providers
+
         def git(*args, check=True):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(["git", *args[:1]], timeout_sec)
-            return subprocess.run(
+            return run_tracked(
                 ["git", *args], cwd=dest_folder if args[0] != "clone" else None, env=env, check=check,
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=remaining,
             )

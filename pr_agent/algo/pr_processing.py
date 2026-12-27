@@ -52,6 +52,10 @@ _effective_fallback_chain: ContextVar[tuple[tuple[str, str | None], ...] | None]
 
 
 
+class AllModelsFailedError(Exception):
+    """Every model of the fallback chain failed; the cause is the last model's error."""
+
+
 def _count_raw_and_stripped_tokens(token_handler: TokenHandler, text: str) -> int:
     """Count both raw and stripped forms because either representation may be rendered."""
     token_count = token_handler.count_tokens(text)
@@ -1004,7 +1008,7 @@ async def retry_with_fallback_models(f: Callable, model_type: ModelType = ModelT
                     artifact={"error": e},
                 )
                 if i == len(effective_chain) - 1:  # If it's the last iteration
-                    raise Exception(
+                    raise AllModelsFailedError(
                         f"Failed to generate prediction with any model of {[model for model, _ in effective_chain]}. "
                         f"Attempts: {'; '.join(attempt_errors)}"
                     ) from e

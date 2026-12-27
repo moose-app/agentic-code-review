@@ -36,6 +36,7 @@ from pr_agent.git_providers.git_provider import (
 from pr_agent.git_providers.git_provider import IncompleteProviderPullRequestFilesError
 from pr_agent.git_providers.git_provider import IncompletePullRequestFilesError as _IncompletePullRequestFilesError
 from pr_agent.git_providers.utils import apply_repo_settings
+from pr_agent.headless.state import record_run_error
 from pr_agent.log import get_logger
 from pr_agent.telemetry.llm_tracing import command_trace, mark_span_failed
 from pr_agent.telemetry.meter import get_ai_calls_counter, get_commands_counter, get_tokens_counter
@@ -415,6 +416,7 @@ class PRAgent:
                 )
             except Exception as e:
                 get_logger().exception("Failed to process the command.")
+                record_run_error(e)
                 if isinstance(e, IncompleteProviderPullRequestFilesError):
                     await asyncio.to_thread(publish_incomplete_files_comment, pr_url, e)
                 # Status carries no description: it is free text, and the exception

@@ -4,6 +4,7 @@ import json
 from dataclasses import dataclass
 
 from pr_agent.config_loader import get_settings
+from pr_agent.headless.state import current_headless_run
 
 PRODUCER_CHANGED_FILES = "changed_files"
 PRODUCER_EXPLORE = "explore"
@@ -72,6 +73,10 @@ def load_settings() -> AgenticSettings:
                            _positive_int(settings.agentic_review.get("max_total_tokens_cap"), 250000))
     max_wall_clock_sec = min(_positive_int(settings.agentic_review.get("max_wall_clock_sec"), 180),
                              _positive_int(settings.agentic_review.get("max_wall_clock_sec_cap"), 200))
+    headless = current_headless_run()
+    if headless is not None and headless.explore_timeout_sec:
+        # The cap protects a webhook worker's timeout, which a headless job does not have.
+        max_wall_clock_sec = headless.explore_timeout_sec
     return AgenticSettings(
         producer=str(settings.agentic_review.get("producer") or PRODUCER_CHANGED_FILES).strip().lower(),
         model=str(settings.agentic_review.get("model") or "").strip(),

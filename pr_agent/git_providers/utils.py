@@ -27,8 +27,11 @@ from pr_agent.config_security import (
 from pr_agent.custom_merge_loader import MAX_TOML_SIZE_IN_BYTES, validate_file_security
 from pr_agent.git_providers import get_git_provider_with_context
 from pr_agent.git_providers.git_provider import get_config_branch
+from pr_agent.headless.state import current_headless_run, record_config_error
 from pr_agent.log import get_logger
 
+_HEADLESS_HOST_ONLY_SECTIONS = frozenset(
+    {"aws", "bedrock", "litellm", "model_routing", "openai", "openrouter", "vertexai"})
 _MAX_EXTRA_CONFIG_BYTES = 1 * 1024 * 1024  # 1 MB cap for a remote .toml
 _FETCH_TIMEOUT_SECONDS = 10
 # Hard ceiling on the number of per-directory `.pr_agent.toml` files applied per MR,
@@ -362,8 +365,11 @@ def _extra_config_disables_message_logging(contents: dict | None) -> bool:
     return disabled
 
 
-def apply_host_settings():
-    """Merge CONFIG.EXTRA_CONFIG_URL before provider initializers read connection settings."""
+def apply_host_settings() -> bool:
+    """Merge CONFIG.EXTRA_CONFIG_URL before provider initializers read connection settings.
+
+    Return False if a configured extra config could not be loaded.
+    """
     os.environ["AUTO_CAST_FOR_DYNACONF"] = "false"
     extra_source = (
         context.get("automatic_host_settings_source")
@@ -375,6 +381,7 @@ def apply_host_settings():
     # The loaded file may clear its own URL; keep the original selection for this request.
     if context.exists() and isinstance(extra_source, str) and extra_source.strip():
         context["extra_config_source_seen"] = True
+    loaded = True
     try:
         if isinstance(extra_source, str) and extra_source.strip():
             extra_path, extra_is_temp = _resolve_extra_config_to_file(extra_source)
@@ -392,6 +399,7 @@ def apply_host_settings():
                             os.remove(extra_path)
                         except Exception as error:
                             get_logger().error(f"Failed to remove temp extra config {extra_path}: {error}")
+            loaded = trusted_settings is not None
             # Only elevate an effective opt-out that originated in trusted host TOML.
             key = "LITELLM.TURN_OFF_MESSAGE_LOGGING"
             if (
@@ -404,6 +412,7 @@ def apply_host_settings():
             get_logger().warning(f"Ignoring CONFIG.EXTRA_CONFIG_URL: expected str, got {type(extra_source).__name__}")
     finally:
         _restore_authenticated_provider_settings()
+    return loaded
 
 
 def apply_repo_settings(pr_url):
@@ -658,6 +667,15 @@ def _apply_repo_settings_file(repo_settings_file, repo_settings_scope="repo"):
                 contents = {k: v for k, v in contents.items() if not is_repo_host_only_key(section, k)}
                 if not contents:
                     continue
+        if section_name in _HEADLESS_HOST_ONLY_SECTIONS and current_headless_run() is not None:
+            # They choose the backend that serves a call and the price that max_cost_usd counts.
+            get_logger().warning(f"Ignoring section [{section}] from repo settings: host-only in a headless review")
+            # A repository may still tighten logging.
+            contents = {k: v for k, v in contents.items()
+                        if section_name == "litellm" and canonical_setting_name(k) == "turn_off_message_logging"
+                        and _as_bool_setting(v, setting_name="LITELLM.TURN_OFF_MESSAGE_LOGGING")}
+            if not contents:
+                continue
         section_dict = copy.deepcopy(get_settings().as_dict().get(section.upper(), {}))
         if repo_settings_scope == "per_directory":
             previous = vars(get_settings()).setdefault("_per_directory_original_values", {})
@@ -947,6 +965,7 @@ def handle_configurations_errors(config_errors, git_provider):
                 if hosted_markdown_export.get():
                     # Preserve local diagnostics without writing to the hosting platform.
                     hosted_markdown_config_error.set(True)
+                    record_config_error()
                     get_logger().warning(
                         "Configuration error during unpublished hosted review export",
                         artifact={"category": config_type, "error": err_message},

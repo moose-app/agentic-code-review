@@ -12,6 +12,8 @@ from contextvars import ContextVar
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 
+from pr_agent.headless.state import attach_run_details
+
 _run_details: ContextVar[RunDetails | None] = ContextVar(
     "pr_agent_run_details", default=None
 )
@@ -97,6 +99,7 @@ def init_run_details() -> RunDetails:
     """Install a fresh collector for the current run and return it."""
     details = RunDetails()
     _run_details.set(details)
+    attach_run_details(details)
     return details
 
 

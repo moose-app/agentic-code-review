@@ -25,7 +25,7 @@ ENV PYTHONPATH=/app
 # builds pinned by version and SHA-256 (from each release's published checksums) for the two
 # architectures we build; the build fails on a checksum mismatch or an unsupported architecture.
 # codegraph ships its own Node runtime and needs glibc >= 2.34, libstdc++ and libgcc_s, which
-# the Debian base provides. Only the github_app and gitlab_webhook targets below copy these in.
+# the Debian base provides. Only the github_app, gitlab_webhook and headless targets below copy these in.
 FROM base AS agentic_tools
 ARG RIPGREP_VERSION=16.0.0
 ARG RIPGREP_SHA256_AMD64=54268ab4643c00a290a29b0086066d64b3f56236dd805ec64629a86f9bd29fd0
@@ -103,6 +103,16 @@ ENTRYPOINT ["/entrypoint.sh"]
 FROM service_agentic AS gitlab_webhook
 COPY pr_agent pr_agent
 CMD ["python", "-m", "gunicorn", "-k", "uvicorn_worker.UvicornWorker", "-c", "pr_agent/servers/gunicorn_config.py", "--forwarded-allow-ips", "*", "pr_agent.servers.gitlab_webhook:app"]
+
+# One review per container: `docker run <image> --pr_url=<MR URL> --json-output=<file>` reviews, writes the JSON
+# document and exits with its status. No web server and no published comments; a job runner can also start the same
+# command as a child process. See docs/docs/usage-guide/headless_review.md for the settings and exit codes.
+FROM service_agentic AS headless
+COPY pr_agent pr_agent
+ENV CONFIG__GIT_PROVIDER=gitlab \
+    AGENTIC_REVIEW__ENABLED=true \
+    AGENTIC_REVIEW__PRODUCER=explore
+ENTRYPOINT ["python", "-m", "pr_agent.headless"]
 
 FROM service AS azure_devops_webhook
 COPY pr_agent pr_agent

@@ -7,6 +7,7 @@ subprocess gets a scrubbed environment built here, and is run without a shell, w
 import asyncio
 import os
 import signal
+import subprocess
 
 # Read by tools themselves; everything else in the parent environment is dropped.
 _PASSTHROUGH = ("PATH", "LANG", "LC_ALL", "TZ")
@@ -51,6 +52,31 @@ class CommandFailed(Exception):
     pass
 
 
+_running: set = set()  # processes started here that have not been reaped
+
+
+def kill_running_commands() -> None:
+    """Kill every running command's process group, for a caller that exits without unwinding their tasks."""
+    for process in list(_running):
+        _kill_group(process)
+
+
+def run_tracked(argv: list[str], *, check: bool, timeout: float, **kwargs) -> subprocess.CompletedProcess:
+    """``subprocess.run`` in a new process group that kill_running_commands reaches."""
+    with subprocess.Popen(argv, start_new_session=True, **kwargs) as process:
+        _running.add(process)
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException:
+            _kill_group(process)
+            raise
+        finally:
+            _running.discard(process)
+    if check and process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, argv, stdout, stderr)
+    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
+
+
 async def run_command(argv: list[str], *, cwd: str, env: dict, timeout: float, max_bytes: int) -> tuple[int, bytes]:
     """Run ``argv`` (no shell); return ``(returncode, stdout)`` with stdout cut at ``max_bytes``.
 
@@ -68,6 +94,7 @@ async def run_command_with_stderr(argv: list[str], *, cwd: str, env: dict, timeo
         *argv, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE if stderr_max_bytes else asyncio.subprocess.DEVNULL, start_new_session=True,
     )
+    _running.add(process)
     try:
         reads = [_read_capped(process, max_bytes)]
         if stderr_max_bytes:
@@ -81,6 +108,7 @@ async def run_command_with_stderr(argv: list[str], *, cwd: str, env: dict, timeo
         _kill_group(process)
         if process.returncode is None:
             await process.wait()
+        _running.discard(process)
 
 
 async def _drain_capped(stream, max_bytes: int) -> bytes:

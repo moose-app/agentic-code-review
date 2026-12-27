@@ -4,7 +4,9 @@ import asyncio
 import json
 import time
 from dataclasses import dataclass, field
+from decimal import Decimal
 
+from pr_agent.headless.state import exploration_cost_spent, run_cost
 from pr_agent.log import get_logger
 from pr_agent.telemetry.llm_tracing import trace_span
 
@@ -114,9 +116,13 @@ async def _explore(handler, model: str, system: str, user: str, registry, budget
     messages = [{"role": "system", "content": system}, {"role": "user", "content": user}]
     tool_counts: dict[str, int] = {}
     schemas = registry.schemas()
-    while not budget.exhausted() and budget.remaining_sec() > final_turn_reserve_sec:
+    last_turn_cost = Decimal(0)
+    while (not budget.exhausted() and budget.remaining_sec() > final_turn_reserve_sec
+           and not exploration_cost_spent(last_turn_cost)):
         timeout = budget.remaining_sec() - final_turn_reserve_sec
+        spent = run_cost()
         response = await asyncio.wait_for(handler.chat_completion_with_tools(model, messages, schemas), timeout)
+        last_turn_cost = run_cost() - spent
         budget.add(response.usage)
         messages.append(response.message)
         if not response.tool_calls:

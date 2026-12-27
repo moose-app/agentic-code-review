@@ -1,11 +1,14 @@
 """Phase 1 of the agentic review: gating, clone, tools, loop, notes and reviewer ownership of the clone."""
 
 import asyncio
+import concurrent.futures
 import json
 import os
 import shutil
+import signal
 import subprocess
 import time
+from decimal import Decimal
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -16,6 +19,7 @@ from pr_agent.algo.agentic import sandbox, tools
 from pr_agent.algo.agentic.context import build_agent_context, clip_agent_context
 from pr_agent.algo.agentic.loop import BUDGET_REACHED_MESSAGE, Budget, explore
 from pr_agent.algo.agentic.notes import verify_citations
+from pr_agent.algo.agentic.sandbox import kill_running_commands, run_command
 from pr_agent.algo.agentic.settings import EXPLORER_TOOLS, load_settings
 from pr_agent.algo.agentic.tools import CODEGRAPH_TOOLS, ToolContext, ToolError, ToolRegistry, resolve_repo_path
 from pr_agent.algo.agentic.workspace import AgenticRun, close_agentic_run, get_agentic_run
@@ -24,6 +28,7 @@ from pr_agent.algo.types import EDIT_TYPE, FilePatchInfo
 from pr_agent.config_loader import get_settings
 from pr_agent.config_security import CLI_HOST_ONLY_KEYS_BY_SECTION, is_repo_host_only_key
 from pr_agent.git_providers.git_provider import GitProvider
+from pr_agent.headless.state import HeadlessRun, headless_run
 
 HAS_RG = shutil.which("rg") is not None
 
@@ -188,7 +193,7 @@ def test_clone_pr_head_keeps_token_out_of_argv(origin, tmp_path, monkeypatch):
         seen.append((argv, kwargs["env"]))
         return SimpleNamespace(returncode=0, stdout=origin.sha.encode())
 
-    monkeypatch.setattr(subprocess, "run", fake_run)
+    monkeypatch.setattr(sandbox, "run_tracked", fake_run)
     provider.clone_pr_head(str(tmp_path / "c"), sandbox.git_env(str(tmp_path)), 30)
     assert all("TOKEN123" not in " ".join(argv) for argv, _ in seen)
     assert seen[0][0][-2] == "https://github.com/o/r.git"
@@ -730,6 +735,15 @@ def test_repo_limits_are_clamped_to_host_caps(monkeypatch):
     assert settings.max_wall_clock_sec == 180
 
 
+@pytest.mark.parametrize(("explore_timeout", "expected"), [(900, 900), (0, 180)])
+def test_headless_run_sets_its_own_exploration_time(explore_timeout, expected):
+    token = headless_run.set(HeadlessRun(explore_timeout_sec=explore_timeout))
+    try:
+        assert load_settings().max_wall_clock_sec == expected
+    finally:
+        headless_run.reset(token)
+
+
 @pytest.mark.parametrize("value", [["code_search", "evil"], "read_file, codegraph_explore", '["read_file"]'])
 def test_tools_enabled_parses_every_setting_shape(monkeypatch, value):
     monkeypatch.setitem(get_settings().agentic_review, "tools_enabled", value)
@@ -809,3 +823,63 @@ def test_gitlab_non_member_is_none_association():
     members = SimpleNamespace(get=not_member)
     provider.gl = SimpleNamespace(projects=SimpleNamespace(get=lambda *a, **k: SimpleNamespace(members_all=members)))
     assert provider.get_agentic_author_trust() == ("NONE", True)
+
+
+async def test_headless_loop_stops_tool_turns_before_the_notes_turn_passes_half_the_cost_limit(repo):
+    details = SimpleNamespace(total_cost_usd=Decimal(0))
+
+    class Spending(ScriptedHandler):
+        async def chat_completion_with_tools(self, *args, **kwargs):
+            details.total_cost_usd += Decimal("0.1")
+            return await super().chat_completion_with_tools(*args, **kwargs)
+
+    read = _turn(calls=[_call("read_file", {"path": "src/a.py"})])
+    handler = Spending([read, read, read, _turn(content="final notes")])
+    token = headless_run.set(HeadlessRun(max_cost_usd=Decimal(1), details=details))
+    try:
+        result = await explore(handler, "m", "s", "u", ToolRegistry.build(repo, ["read_file"]),
+                               Budget(9, 10_000, time.monotonic() + 60), final_turn_reserve_sec=0)
+    finally:
+        headless_run.reset(token)
+    assert result.notes == "final notes"
+    assert [call["tools"] is not None for call in handler.calls] == [True, True, True, False]
+    assert details.total_cost_usd <= Decimal("0.5")
+
+
+async def test_a_cancelled_exploration_is_not_recorded_as_ok(origin, explore_on):
+    class Slow:
+        async def chat_completion_with_tools(self, *args, **kwargs):
+            await asyncio.sleep(10)
+
+    run = HeadlessRun()
+    token = headless_run.set(run)
+    reviewer = _reviewer(LocalProvider(origin), handler=Slow())
+    try:
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(build_agent_context(reviewer, _diff_files()), 2)
+        assert run.exploration["outcome"] == "failed:cancelled"
+    finally:
+        headless_run.reset(token)
+        await close_agentic_run(reviewer)
+
+
+async def test_running_commands_can_be_killed_from_outside_their_task(tmp_path):
+    command = asyncio.create_task(run_command(["sleep", "30"], cwd=str(tmp_path), env={"PATH": "/usr/bin:/bin"},
+                                              timeout=30, max_bytes=100))
+    await asyncio.sleep(0.5)
+    kill_running_commands()
+    returncode, _ = await asyncio.wait_for(command, 5)
+    assert returncode == -signal.SIGKILL
+
+
+def test_a_running_clone_can_be_killed_from_another_thread(origin, tmp_path):
+    fake_git = tmp_path / "git"
+    fake_git.write_text("#!/bin/sh\nexec sleep 30\n")
+    fake_git.chmod(0o755)
+    env = {"PATH": f"{tmp_path}:/usr/bin:/bin"}
+    with concurrent.futures.ThreadPoolExecutor() as pool:
+        clone = pool.submit(LocalProvider(origin).clone_pr_head, str(tmp_path / "clone"), env, 8)
+        time.sleep(1)
+        kill_running_commands()
+        with pytest.raises(subprocess.CalledProcessError):
+            clone.result(timeout=10)

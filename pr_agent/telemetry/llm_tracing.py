@@ -1,4 +1,4 @@
-"""LLM traces for Langfuse or OpenObserve, configured by the host's ``[llm_tracing]`` section.
+"""LLM traces for Langfuse, OpenObserve or any OTLP/HTTP collector, configured by the host's ``[llm_tracing]`` section.
 
 One OTLP/HTTP tracer provider, owned by pr-agent, carries every span of a traced command: a root span per
 command, the agentic explorer and its tool calls (``trace_span``), and the LiteLLM generation spans, because
@@ -21,10 +21,12 @@ from opentelemetry import context as otel_context
 from opentelemetry import trace
 
 from pr_agent.log import get_logger
+from pr_agent.telemetry.remote_parent import current_remote_parent
 
 BACKEND_LANGFUSE = "langfuse"
 BACKEND_OPENOBSERVE = "openobserve"
-VALID_BACKENDS = {BACKEND_LANGFUSE, BACKEND_OPENOBSERVE}
+BACKEND_OTLP = "otlp"
+VALID_BACKENDS = {BACKEND_LANGFUSE, BACKEND_OPENOBSERVE, BACKEND_OTLP}
 DEFAULT_LANGFUSE_HOST = "https://cloud.langfuse.com"
 # Selects Langfuse's v4 OTel ingestion path, as LiteLLM's own langfuse_otel integration does.
 LANGFUSE_INGESTION_VERSION_HEADER = "x-langfuse-ingestion-version"
@@ -87,6 +89,27 @@ def _openobserve_target(settings) -> tuple[str, dict] | None:
     return f"{url.rstrip('/')}/api/{org}/v1/traces", headers
 
 
+def _otlp_target(settings) -> tuple[str, dict] | None:
+    from pr_agent.telemetry.config import _parse_otlp_headers, otlp_signal_endpoint
+
+    url = str(_setting(settings, "LLM_TRACING.OTLP_ENDPOINT")).strip()
+    # As OpenTelemetry defines them: the traces variable is a full URL, the general one a base URL.
+    if not url:
+        url = os.environ.get("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "").strip()
+        base = os.environ.get("OTEL_EXPORTER_OTLP_ENDPOINT", "").strip()
+        url = url or (otlp_signal_endpoint(base, "traces") if base else "")
+    else:
+        url = otlp_signal_endpoint(url, "traces")
+    if not url.startswith(("http://", "https://")):
+        get_logger().warning("LLM_TRACING.BACKEND is 'otlp' but no http(s) OTLP endpoint is set; LLM tracing disabled.")
+        return None
+    # Without configured headers the exporter reads OTEL_EXPORTER_OTLP_HEADERS itself.
+    return url, _parse_otlp_headers(str(_setting(settings, "LLM_TRACING.OTLP_HEADERS")))
+
+
+_TARGETS = {BACKEND_LANGFUSE: _langfuse_target, BACKEND_OPENOBSERVE: _openobserve_target, BACKEND_OTLP: _otlp_target}
+
+
 def load_llm_tracing_config(settings=None) -> LLMTracingConfig | None:
     """Return the validated configuration, or None when LLM tracing is off or incomplete."""
     from pr_agent.algo.setting_utils import _as_bool_setting
@@ -100,7 +123,7 @@ def load_llm_tracing_config(settings=None) -> LLMTracingConfig | None:
         get_logger().warning(f"Invalid LLM_TRACING.BACKEND '{backend}'. Valid options are: "
                              f"{', '.join(sorted(VALID_BACKENDS))}. LLM tracing disabled.")
         return None
-    target = _langfuse_target(settings) if backend == BACKEND_LANGFUSE else _openobserve_target(settings)
+    target = _TARGETS[backend](settings)
     if target is None:
         return None
     endpoint, headers = target
@@ -240,7 +263,7 @@ def command_trace(command: str, pr_url: str, git_provider: str = ""):
 
     The span starts a new trace even inside pr-agent's own ``[otel]`` command span, which another backend
     receives, so the LLM backend never shows a trace whose root it does not have. A span link keeps the two
-    traces joinable.
+    traces joinable. The exception is a trace the caller asked to continue (``remote_parent``): the span joins it.
     """
     state = _tracing_state()
     if state is None:
@@ -249,7 +272,9 @@ def command_trace(command: str, pr_url: str, git_provider: str = ""):
     config, tracer = state
     try:
         outer = trace.get_current_span().get_span_context()
-        links = [trace.Link(outer)] if outer.is_valid else None
+        parent = current_remote_parent()
+        parent_span = trace.get_current_span(parent).get_span_context() if parent is not None else None
+        links = [trace.Link(outer)] if outer.is_valid and outer != parent_span else None
         attributes = {
             "pr_agent.command": command,
             "langfuse.trace.name": command,
@@ -267,8 +292,8 @@ def command_trace(command: str, pr_url: str, git_provider: str = ""):
             if project := _project_path(pr_url):
                 # Session views group by user; the repository is the adopter this deployment can name cheaply.
                 attributes.update({"user.id": project, "langfuse.user.id": project})
-        span_cm = tracer.start_as_current_span(f"pr_agent {command}", context=otel_context.Context(), links=links,
-                                               attributes=attributes, record_exception=False,
+        span_cm = tracer.start_as_current_span(f"pr_agent {command}", context=parent or otel_context.Context(),
+                                               links=links, attributes=attributes, record_exception=False,
                                                set_status_on_exception=False)
     except Exception as e:
         get_logger().debug(f"LLM tracing: failed to open the command span: {e}")

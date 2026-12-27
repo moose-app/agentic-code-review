@@ -13,6 +13,7 @@ from pr_agent.algo.agentic import loop
 from pr_agent.config_security import is_repo_host_only_key
 from pr_agent.telemetry import llm_tracing
 from pr_agent.telemetry.registry import provider_registry
+from pr_agent.telemetry.remote_parent import remote_parent
 
 
 def _settings(**llm_tracing_keys):
@@ -24,7 +25,8 @@ def _settings(**llm_tracing_keys):
 @pytest.fixture(autouse=True)
 def _clean_env(monkeypatch):
     for name in ("LANGFUSE_HOST", "LANGFUSE_PUBLIC_KEY", "LANGFUSE_SECRET_KEY", "OPENOBSERVE_URL",
-                 "OPENOBSERVE_ORG", "OPENOBSERVE_STREAM", "OPENOBSERVE_USER", "OPENOBSERVE_PASSWORD"):
+                 "OPENOBSERVE_ORG", "OPENOBSERVE_STREAM", "OPENOBSERVE_USER", "OPENOBSERVE_PASSWORD",
+                 "OTEL_EXPORTER_OTLP_ENDPOINT", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT"):
         monkeypatch.delenv(name, raising=False)
 
 
@@ -72,6 +74,28 @@ def test_openobserve_without_credentials_is_disabled():
     assert llm_tracing.load_llm_tracing_config(_settings(backend="openobserve", openobserve_url="http://o2")) is None
 
 
+@pytest.mark.parametrize(("setting", "env", "expected"), [
+    ("http://collector:4318", {}, "http://collector:4318/v1/traces"),
+    ("http://collector:4318/v1/traces", {}, "http://collector:4318/v1/traces"),
+    ("", {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://env:4318/"}, "http://env:4318/v1/traces"),
+    ("", {"OTEL_EXPORTER_OTLP_ENDPOINT": "http://env:4318", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://t/x"},
+     "http://t/x"),
+    ("http://collector:4318", {"OTEL_EXPORTER_OTLP_TRACES_ENDPOINT": "http://t/x"}, "http://collector:4318/v1/traces"),
+])
+def test_otlp_target(monkeypatch, setting, env, expected):
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    config = llm_tracing.load_llm_tracing_config(
+        _settings(backend="otlp", otlp_endpoint=setting, otlp_headers="x-team=sre,authorization=Bearer t"))
+    assert config.endpoint == expected
+    assert config.headers == {"x-team": "sre", "authorization": "Bearer t"}
+
+
+@pytest.mark.parametrize("endpoint", ["", "collector:4318", "grpc://collector:4317"])
+def test_otlp_without_an_http_endpoint_is_disabled(endpoint):
+    assert llm_tracing.load_llm_tracing_config(_settings(backend="otlp", otlp_endpoint=endpoint)) is None
+
+
 def test_section_is_host_only():
     assert is_repo_host_only_key("llm_tracing", "backend")
     assert is_repo_host_only_key("llm_tracing", "include_pr_url")
@@ -86,7 +110,7 @@ def test_spans_are_no_ops_when_disabled(monkeypatch):
         assert llm_tracing.litellm_trace_metadata() == {}
 
 
-@pytest.fixture(params=["openobserve", "langfuse"])
+@pytest.fixture(params=["openobserve", "langfuse", "otlp"])
 def traced(request, monkeypatch):
     """Turn on LLM tracing against an in-memory exporter, with LiteLLM's logger registered on the same provider."""
     exporter = InMemorySpanExporter()
@@ -128,6 +152,35 @@ def test_command_trace_is_a_new_root_with_trace_attributes(traced):
     assert root_span.attributes["error.type"] == "command_execution_failed"
     expected = "LangfuseOtelLogger" if llm_tracing.load_llm_tracing_config().backend == "langfuse" else "OpenTelemetry"
     assert [type(cb).__name__ for cb in litellm.callbacks] == [expected]
+
+
+TRACE_ID, PARENT_ID = "0af7651916cd43dd8448eb211c80319c", "b7ad6b7169203331"
+
+
+def test_command_trace_joins_the_callers_trace(traced):
+    with remote_parent(f"00-{TRACE_ID}-{PARENT_ID}-01", "vendor=1"):
+        with llm_tracing.command_trace("review", "https://gitlab.example.com/o/r/-/merge_requests/1", "gitlab"):
+            with llm_tracing.trace_span("tool read_file"):
+                pass
+    _flush()
+    spans = {span.name: span for span in traced.get_finished_spans()}
+    root = spans["pr_agent review"]
+    assert f"{root.context.trace_id:032x}" == f"{spans['tool read_file'].context.trace_id:032x}" == TRACE_ID
+    assert f"{root.parent.span_id:016x}" == PARENT_ID
+    assert root.context.trace_state.get("vendor") == "1"
+    assert not root.links
+
+
+@pytest.mark.parametrize("traceparent", [
+    "", "garbage", f"00-{'0' * 32}-{PARENT_ID}-01", f"ff-{TRACE_ID}-{PARENT_ID}-01",
+])
+def test_an_invalid_traceparent_starts_a_new_trace(traced, traceparent):
+    with remote_parent(traceparent):
+        with llm_tracing.command_trace("review", "https://gitlab.example.com/o/r/-/merge_requests/1"):
+            pass
+    _flush()
+    (root,) = traced.get_finished_spans()
+    assert root.parent is None
 
 
 def test_pr_url_is_left_out_when_disabled(traced, monkeypatch):

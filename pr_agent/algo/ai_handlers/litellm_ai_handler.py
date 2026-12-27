@@ -163,6 +163,7 @@ from pr_agent.algo.token_budget import _gpt6_budget_model
 from pr_agent.algo.url_safety import with_safe_redirects
 from pr_agent.algo.utils import ReasoningEffort
 from pr_agent.config_loader import get_settings, get_verbosity_level, global_settings
+from pr_agent.headless.state import check_cost_budget, current_headless_run
 from pr_agent.log import get_logger
 from pr_agent.telemetry.llm_tracing import litellm_trace_metadata, llm_tracing_enabled
 
@@ -1994,7 +1995,8 @@ class LiteLLMAIHandler(BaseAiHandler):
         usage = _response_field(response, "usage")
 
         cost_usd = None
-        if get_settings().get("config.output_run_cost", False):
+        # A headless review always reports, and may be limited by, its cost.
+        if get_settings().get("config.output_run_cost", False) or current_headless_run() is not None:
             # The guard covers the whole cost block, not just completion_cost:
             # reading inline costs and probing usage call model_dump() on
             # provider-specific objects, and a cost estimate must never fail a
@@ -3780,6 +3782,7 @@ class LiteLLMAIHandler(BaseAiHandler):
         configured_deployment_id: str | None,
         tool_request: dict | None = None,
     ):
+        check_cost_budget()
         # This LiteLLM setting must cover PR-Agent's own diagnostics as well as
         # LiteLLM callbacks; otherwise DEBUG logs still contain the full diff.
         hide_message_logs = _message_logging_disabled(get_settings())
@@ -3900,6 +3903,8 @@ class LiteLLMAIHandler(BaseAiHandler):
 
         # Bedrock returns a successful response whose content is the guardrail's block message.
         if bedrock_guardrail_config and request_provider == "bedrock" and finish_reason == "content_filter":
+            if current_headless_run() is not None:
+                self._record_completion_metadata(response_obj, model=model)
             raise ValueError(
                 f"Bedrock guardrail {bedrock_guardrail_config['guardrailIdentifier']} "
                 f"(version {bedrock_guardrail_config['guardrailVersion']}) blocked the {user_model} request"
@@ -4009,6 +4014,32 @@ class LiteLLMAIHandler(BaseAiHandler):
                     else:
                         stream_cleanup.append(response)
 
+    @staticmethod
+    @contextlib.contextmanager
+    def _counting_failed_call(model, response=None):
+        """Count a call that the provider answered, or may have billed, and that then failed.
+
+        Without ``response`` the cost is unknown, which a headless review's cost limit does not accept.
+        """
+        try:
+            yield
+        except Exception:
+            if current_headless_run() is not None:
+                LiteLLMAIHandler._record_completion_metadata(response, model=model)
+            raise
+
+    async def _request_completion(self, model: str, kwargs: dict):
+        try:
+            return await self._acompletion(**kwargs)
+        except openai.APIError as error:
+            # Count it unless the provider refused it: it may have done, and billed, the work.
+            status = getattr(error, "status_code", None)
+            refused = _is_rejected_request(error) or (isinstance(status, int) and 400 <= status < 500)
+            if isinstance(error, openai.APITimeoutError) or not refused:
+                with self._counting_failed_call(model):
+                    raise
+            raise
+
     async def _get_completion(self, *, _stream_cleanup=None, _tool_mode=False, **kwargs):
         """
         Wrapper that automatically handles streaming for required models.
@@ -4035,14 +4066,15 @@ class LiteLLMAIHandler(BaseAiHandler):
                 )
             else:
                 get_logger().info(f"Using streaming mode for model {model}")
-            response = await self._acompletion(**kwargs)
-            if _tool_mode:
-                return await handle_streaming_tool_response(response, model=model, stream_cleanup=_stream_cleanup)
-            if _stream_cleanup is None:
-                return await _handle_streaming_response(response, model=model)
-            return await _handle_streaming_response(response, model=model, stream_cleanup=_stream_cleanup)
-        else:
-            response = await self._acompletion(**kwargs)
+            response = await self._request_completion(model, kwargs)
+            with self._counting_failed_call(model):
+                if _tool_mode:
+                    return await handle_streaming_tool_response(response, model=model, stream_cleanup=_stream_cleanup)
+                if _stream_cleanup is None:
+                    return await _handle_streaming_response(response, model=model)
+                return await _handle_streaming_response(response, model=model, stream_cleanup=_stream_cleanup)
+        response = await self._request_completion(model, kwargs)
+        with self._counting_failed_call(model, response):
             if _tool_mode:
                 return tool_completion_from_response(response, model)
             if response is None or len(response["choices"]) == 0:

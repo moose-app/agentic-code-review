@@ -149,6 +149,7 @@ from pr_agent.git_providers.git_provider import (
     format_persistent_update_header,
     get_main_pr_language,
 )
+from pr_agent.headless.state import cost_is_limited, current_headless_run
 from pr_agent.log import get_logger
 from pr_agent.servers.help import HelpMessage
 
@@ -1186,8 +1187,10 @@ class PRReviewer:
                 self._remove_review_failure_notices()
             # Runs on failed and cancelled reviews too, so an earlier approval is withdrawn.
             self.auto_approve_logic(partial_review_error, review_completed=review_completed and not review_failed)
+            # A headless review returns the successful chunks and marks the result as partial.
             if (review_completed and partial_review_error is not None and not review_failed
-                    and get_settings().config.get("propagate_command_errors", False)):
+                    and get_settings().config.get("propagate_command_errors", False)
+                    and current_headless_run() is None):
                 raise partial_review_error
             if review_completed and not review_failed and self._structured_review_data is not None:
                 write_review_json_output(self._structured_review_data)
@@ -1805,6 +1808,7 @@ class PRReviewer:
         predictions = await run_chunk_batch(
             pending_indices,
             _run_chunk,
+            parallel=not cost_is_limited(),
             stagger_first=self.ai_handler.prompt_cache_active(model, prompt_tokens=budget_tokens),
             reporter=self._chunk_progress,
         )

@@ -9,6 +9,7 @@ import pytest
 from pr_agent.algo.ai_handlers.litellm_ai_handler import LiteLLMAIHandler
 from pr_agent.algo.ai_handlers.litellm_helpers import MockResponse
 from pr_agent.algo.run_details import get_run_details, init_run_details
+from pr_agent.headless.state import BudgetExceededError, HeadlessRun, headless_run
 
 
 class _Usage:
@@ -433,3 +434,29 @@ async def test_concurrent_chat_completions_accumulate_into_one_collector(monkeyp
     details = get_run_details()
     assert details.num_ai_calls == 3
     assert details.total_tokens == 33
+
+
+def test_headless_run_always_collects_cost(monkeypatch):
+    usage = _Usage(100, 10, 110)
+    usage.cost = 0.5
+    _set_cost_collection(monkeypatch, False)
+    token = headless_run.set(HeadlessRun())
+    try:
+        init_run_details()
+        LiteLLMAIHandler._record_completion_metadata(_Response(usage), model="gpt-5")
+        assert get_run_details().total_cost_usd == Decimal("0.5")
+    finally:
+        headless_run.reset(token)
+
+
+@pytest.mark.asyncio
+async def test_no_model_call_starts_over_the_headless_cost_limit(monkeypatch):
+    monkeypatch.setattr(LiteLLMAIHandler, "_get_completion", AsyncMock(side_effect=AssertionError("must not run")))
+    token = headless_run.set(HeadlessRun(max_cost_usd=Decimal(1)))
+    try:
+        init_run_details().total_cost_usd = Decimal(1)
+        with pytest.raises(BudgetExceededError):
+            await LiteLLMAIHandler.__new__(LiteLLMAIHandler)._chat_completion_with_retry(
+                "gpt-5", "system", "user", configured_deployment_id=None)
+    finally:
+        headless_run.reset(token)

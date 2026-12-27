@@ -79,6 +79,7 @@ NOTES_AFTER_KEY = {
 # mapped file or anchor stops existing.
 SECTION_DOCS = {
     "agentic_review": ("Agentic review context", "../core-abilities/agentic_review.md"),
+    "headless_review": ("Headless review", "../usage-guide/headless_review.md"),
     "config": (
         "Configuration options",
         "../usage-guide/configuration_options.md#global-configuration-file",
@@ -124,7 +125,7 @@ SECTION_DOCS = {
     ),
     "llm_tracing": (
         "LLM tracing",
-        "../usage-guide/additional_configurations.md#llm-tracing-to-langfuse-or-openobserve",
+        "../usage-guide/additional_configurations.md#llm-tracing-to-langfuse-openobserve-or-an-otlp-collector",
     ),
     "pr_similar_issue": ("Similar Issues", "../commands/similar_issues.md#selecting-a-vector-database"),
     "pinecone": ("Pinecone", "../commands/similar_issues.md#pinecone-configuration"),

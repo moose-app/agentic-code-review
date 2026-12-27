@@ -33,6 +33,7 @@ from pr_agent.config_security import (
 )
 from pr_agent.git_providers import utils as git_utils
 from pr_agent.git_providers.utils import apply_repo_settings
+from pr_agent.headless.state import HeadlessRun, headless_run
 from tests.unittest._settings_helpers import restore_settings, snapshot_settings
 
 
@@ -227,6 +228,50 @@ def test_valid_repo_settings_merge_overrides_key_and_preserves_siblings(monkeypa
     assert pr_reviewer.get("num_max_findings") == 11
     # Unrelated sibling key in the same section must be preserved by the merge logic.
     assert pr_reviewer.get("require_tests_review") == sibling_before
+
+
+@pytest.mark.parametrize(("section", "key"), [
+    ("litellm", "base_models"), ("litellm", "model_id"), ("litellm", "model_ids"), ("litellm", "custom_llm_provider"),
+    ("litellm", "extra_body"), ("openai", "deployment_id"), ("openai", "fallback_deployments"),
+    ("openrouter", "provider_order"), ("aws", "region"), ("model_routing", "enable"),
+])
+@pytest.mark.parametrize("headless", [True, False])
+def test_a_repository_cannot_choose_the_backend_of_a_headless_run(
+        monkeypatch, settings_snapshot, headless, section, key):
+    provider = FakeGitProvider(repo_settings_bytes=f'[{section}]\n{key} = "from-repo"\n'.encode())
+    captured = _install_provider(monkeypatch, provider)
+    get_settings().set("config.use_repo_settings_file", True)
+    original = get_settings().get(f"{section}.{key}")
+
+    token = headless_run.set(HeadlessRun() if headless else None)
+    try:
+        apply_repo_settings("https://example.com/owner/repo/pull/1")
+    finally:
+        headless_run.reset(token)
+    applied = get_settings().get(f"{section}.{key}")
+    get_settings().set(f"{section}.{key}", original)
+
+    assert captured["errors"] is None
+    assert applied == (original if headless else "from-repo")
+
+
+@pytest.mark.parametrize("headless", [True, False])
+def test_a_repository_can_still_turn_off_message_logging(monkeypatch, settings_snapshot, headless):
+    provider = FakeGitProvider(repo_settings_bytes=b"[litellm]\nturn_off_message_logging = true\n")
+    _install_provider(monkeypatch, provider)
+    get_settings().set("config.use_repo_settings_file", True)
+    original = get_settings().get("litellm.turn_off_message_logging")
+    get_settings().set("litellm.turn_off_message_logging", False)
+
+    token = headless_run.set(HeadlessRun() if headless else None)
+    try:
+        apply_repo_settings("https://example.com/owner/repo/pull/1")
+    finally:
+        headless_run.reset(token)
+    applied = get_settings().get("litellm.turn_off_message_logging")
+    get_settings().set("litellm.turn_off_message_logging", original)
+
+    assert applied is True
 
 
 def test_repo_settings_cannot_enable_publish_error_details(monkeypatch, settings_snapshot):

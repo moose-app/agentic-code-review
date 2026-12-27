@@ -10,8 +10,9 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 SERVICE_TARGETS = (
     "github_app", "bitbucket_app", "bitbucket_server_webhook", "github_polling",
-    "gitlab_webhook", "azure_devops_webhook", "gitea_app", "mosaico_agent",
+    "gitlab_webhook", "azure_devops_webhook", "gitea_app", "mosaico_agent", "headless",
 )
+AGENTIC_TARGETS = ("github_app", "gitlab_webhook", "headless")
 
 
 def _stage_users():
@@ -76,7 +77,7 @@ def test_agentic_tools_are_version_and_checksum_pinned():
     assert "--proto '=https'" in stage and "exit 1" in stage
 
 
-@pytest.mark.parametrize("target", ("github_app", "gitlab_webhook"))
+@pytest.mark.parametrize("target", AGENTIC_TARGETS)
 def test_agentic_targets_get_tools_with_telemetry_off(target):
     content = (ROOT / "docker/Dockerfile").read_text()
     assert re.search(rf"^FROM service_agentic AS {target}$", content, re.MULTILINE)
@@ -85,8 +86,14 @@ def test_agentic_targets_get_tools_with_telemetry_off(target):
     assert "/opt/agentic/bin:$PATH" in service and "CODEGRAPH_TELEMETRY=0" in service
 
 
-@pytest.mark.parametrize("target", sorted(set(SERVICE_TARGETS) - {"github_app", "gitlab_webhook"}))
+@pytest.mark.parametrize("target", sorted(set(SERVICE_TARGETS) - set(AGENTIC_TARGETS)))
 def test_other_service_images_do_not_carry_agentic_tools(target):
-    """Only the GitHub and GitLab servers run the explorer, so only their images carry the tools."""
+    """Only the GitHub and GitLab servers and the headless job run the explorer, so only they carry the tools."""
     assert re.search(rf"^FROM service AS {target}$", (ROOT / "docker/Dockerfile").read_text(), re.MULTILINE)
     assert "agentic" not in _stage(target)
+
+
+def test_headless_target_runs_one_review_and_no_server():
+    stage = _stage("headless")
+    assert 'ENTRYPOINT ["python", "-m", "pr_agent.headless"]' in stage
+    assert not re.search(r"gunicorn|uvicorn|servers/|^EXPOSE|^CMD|^USER", stage, re.MULTILINE)
