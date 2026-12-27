@@ -4,8 +4,8 @@
 <meta charset="UTF-8">
 <meta name="generator" content="Docusaurus v3.10.2">
 <title data-rh="true">Agentic review context | PR-Agent</title><meta data-rh="true" name="viewport" content="width=device-width,initial-scale=1"><meta data-rh="true" property="og:image" content="https://docs.pr-agent.ai/img/social-card.png"><meta data-rh="true" name="twitter:image" content="https://docs.pr-agent.ai/img/social-card.png"><meta data-rh="true" property="og:url" content="https://docs.pr-agent.ai/core-abilities/agentic_review/"><meta data-rh="true" property="og:locale" content="en"><meta data-rh="true" name="docusaurus_locale" content="en"><meta data-rh="true" name="docsearch:language" content="en"><meta data-rh="true" name="twitter:card" content="summary_large_image"><meta data-rh="true" name="docusaurus_version" content="current"><meta data-rh="true" name="docusaurus_tag" content="docs-default-current"><meta data-rh="true" name="docsearch:version" content="current"><meta data-rh="true" name="docsearch:docusaurus_tag" content="docs-default-current"><meta data-rh="true" property="og:title" content="Agentic review context | PR-Agent"><meta data-rh="true" name="description" content="/review normally sees the PR metadata, the budgeted diff and the repository instruction files. With"><meta data-rh="true" property="og:description" content="/review normally sees the PR metadata, the budgeted diff and the repository instruction files. With"><link data-rh="true" rel="icon" href="/img/favicon.svg"><link data-rh="true" rel="canonical" href="https://docs.pr-agent.ai/core-abilities/agentic_review/"><link data-rh="true" rel="alternate" href="https://docs.pr-agent.ai/core-abilities/agentic_review/" hreflang="en"><link data-rh="true" rel="alternate" href="https://docs.pr-agent.ai/core-abilities/agentic_review/" hreflang="x-default"><script data-rh="true" type="application/ld+json">{"@context":"https://schema.org","@type":"BreadcrumbList","itemListElement":[{"@type":"ListItem","position":1,"name":"Agentic review context","item":"https://docs.pr-agent.ai/core-abilities/agentic_review"}]}</script><script src="https://widget.kapa.ai/kapa-widget.bundle.js" data-website-id="5c89c0b1-b2ee-43c9-8c6f-43ed762b3c1e" data-project-name="PR-Agent" data-project-color="#2459db" data-project-logo="/img/favicon.svg" data-launcher-button-image="/img/favicon-white.svg" data-color-scheme-selector="[data-theme=&#39;dark&#39;]" async></script><link rel="stylesheet" href="/assets/css/styles.0fa13089.css">
-<script src="/assets/js/runtime~main.a9892c57.js" defer="defer"></script>
-<script src="/assets/js/main.9b52122e.js" defer="defer"></script>
+<script src="/assets/js/runtime~main.95fab3f9.js" defer="defer"></script>
+<script src="/assets/js/main.e94871d9.js" defer="defer"></script>
 </head>
 <body>
 <svg style="display: none;"><defs>
@@ -79,18 +79,19 @@ LiteLLM does not know);</li>
 </ul>
 <p>If the clone, a model call or a tool setup fails, or <code>max_wall_clock_sec</code> passes, the block is empty and the review
 runs diff-only. <code>max_iterations</code>, <code>max_total_tokens</code> and <code>max_wall_clock_sec</code> bound one run; a repository may lower
-them, never above the host&#x27;s <code>*_cap</code> values. In per-commit review the PR is explored once and the notes are reused
+them, never above the host&#x27;s <code>*_cap</code> values. A <a class="" href="/usage-guide/headless_review/">headless review</a> has no worker timeout to
+respect, so it sets its own time limit. In per-commit review the PR is explored once and the notes are reused
 for every commit.</p>
 <p><code>code_search</code> needs the <code>rg</code> binary on <code>PATH</code>, and the codegraph tools need <code>codegraph</code>. A tool whose binary is
 missing is not offered. The checkout and the model calls
 add latency before the review call, and the review still has to finish within the server&#x27;s worker timeout.</p>
 <h3 class="anchor anchorTargetStickyNavbar_Vzrq" id="docker-images">Docker images<a href="#docker-images" class="hash-link" aria-label="Direct link to Docker images" title="Direct link to Docker images" translate="no">​</a></h3>
-<p>The <code>github_app</code> and <code>gitlab_webhook</code> targets of <code>docker/Dockerfile</code> include
+<p>The <code>github_app</code>, <code>gitlab_webhook</code> and <code>headless</code> targets of <code>docker/Dockerfile</code> include
 <a href="https://github.com/BurntSushi/ripgrep" target="_blank" rel="noopener noreferrer" class="">ripgrep</a> and <a href="https://github.com/colbymchenry/codegraph" target="_blank" rel="noopener noreferrer" class="">codegraph</a> under
 <code>/opt/agentic/bin</code>, with codegraph telemetry turned off. Both are official release builds for <code>linux/amd64</code> and
-<code>linux/arm64</code>, pinned by version and SHA-256. codegraph adds about 300 MB to these two images. The other service
+<code>linux/arm64</code>, pinned by version and SHA-256. codegraph adds about 300 MB to these images. The other service
 images do not include the tools, because the explorer runs only on GitHub and GitLab. The tools stay idle unless
-<code>agentic_review.enabled</code> is on.</p>
+<code>agentic_review.enabled</code> is on; the <code>headless</code> image turns it on.</p>
 <div class="language-bash codeBlockContainer_Ckt0 theme-code-block" style="--prism-color:#d5d9e1;--prism-background-color:#11141a"><div class="codeBlockContent_QJqH"><pre tabindex="0" class="prism-code language-bash codeBlock_bY9V thin-scrollbar" style="color:#d5d9e1;background-color:#11141a"><code class="codeBlockLines_e6Vv"><div class="token-line" style="color:#d5d9e1"><span class="token function" style="color:hsl(207, 82%, 66%)">docker</span><span class="token plain"> build </span><span class="token parameter variable" style="color:hsl(207, 82%, 66%)">-f</span><span class="token plain"> docker/Dockerfile </span><span class="token parameter variable" style="color:hsl(207, 82%, 66%)">--target</span><span class="token plain"> github_app </span><span class="token parameter variable" style="color:hsl(207, 82%, 66%)">-t</span><span class="token plain"> pr-agent:github_app </span><span class="token builtin class-name" style="color:hsl(29, 54%, 61%)">.</span><br></div></code></pre></div></div>
 <p>Clones are written to the system temporary directory, so give the container a size-limited volume there (for
 example a Kubernetes <code>emptyDir</code> with <code>sizeLimit</code> mounted at <code>/tmp</code>).</p>
