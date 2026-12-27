@@ -221,8 +221,9 @@ def test_output_file_is_written_once_and_replaces_a_stale_one(tmp_path):
     out.prepare()
     assert not path.exists()
 
-    assert out.write({"first": True}, 0) == 0
-    assert out.write({"second": True}, 12) == 0
+    first = out.write({"first": True}, 0)
+    second = out.write({"second": True}, 12)
+    assert (first, second) == (0, 0)
     assert json.loads(path.read_text()) == {"first": True}
     assert list(tmp_path.iterdir()) == [path]
 

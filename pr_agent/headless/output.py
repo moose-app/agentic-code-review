@@ -1,5 +1,6 @@
 """The versioned JSON document a headless review writes (review_output.schema.json)."""
 
+import contextlib
 import json
 import os
 import re
@@ -134,10 +135,8 @@ class OutputFile:
             raise IsADirectoryError(self.path)
         with tempfile.TemporaryFile(dir=os.path.dirname(self.path)):
             pass
-        try:
+        with contextlib.suppress(FileNotFoundError):
             os.unlink(self.path)
-        except FileNotFoundError:
-            pass
 
     def write(self, document: dict, exit_code: int) -> int:
         """Write ``document`` unless one was written already; return the exit code that belongs to the file."""
