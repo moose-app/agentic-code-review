@@ -15,15 +15,20 @@ from starlette_context import context
 from pr_agent.agent import pr_agent as agent_module
 from pr_agent.agent.request_policy import RequestOutcome
 from pr_agent.algo.ai_handlers import litellm_helpers
+from pr_agent.algo.chunk_runner import run_chunk_batch
 from pr_agent.algo.review_json_output import hosted_markdown_export, write_review_json_output
-from pr_agent.algo.run_details import init_run_details
+from pr_agent.algo.run_details import init_run_details, record_ai_call
 from pr_agent.config_loader import get_settings, global_settings
 from pr_agent.config_security import is_repo_host_only_key
 from pr_agent.headless import errors, output, runner
 from pr_agent.headless.state import (
     BudgetExceededError,
     HeadCommitMismatchError,
+    HeadlessRun,
+    check_cost_budget,
+    cost_is_limited,
     current_headless_run,
+    headless_run,
     record_config_error,
     record_run_error,
 )
@@ -39,11 +44,14 @@ REVIEW = {"review": {"key_issues_to_review": []}}
 def gitlab_settings(monkeypatch):
     original = global_settings.get("config.git_provider")
     global_settings.set("config.git_provider", "gitlab")
+    original_url = global_settings.get("gitlab.url")
+    global_settings.set("gitlab.url", "https://gitlab.example.com")
     monkeypatch.setattr(litellm_helpers, "litellm_callbacks_registered", lambda: False)
     for name in ("TRACEPARENT", "TRACESTATE", "PR_AGENT_EXTRA_CONFIG_URL", "PR_AGENT_CONFIG_BRANCH"):
         monkeypatch.delenv(name, raising=False)
     yield
     global_settings.set("config.git_provider", original)
+    global_settings.set("gitlab.url", original_url)
 
 
 @pytest.fixture
@@ -263,3 +271,74 @@ def test_an_unusable_limit_is_an_error_not_a_default(values):
 @pytest.mark.parametrize("key", ["head_commit", "total_timeout_sec", "explore_timeout_sec", "max_cost_usd"])
 def test_limits_are_host_only(key):
     assert is_repo_host_only_key("headless_review", key)
+
+
+# --- the merge request URL ---------------------------------------------------------------------
+
+@pytest.mark.parametrize("pr_url", [
+    "https://evil.example.com/group/repo/-/merge_requests/7",
+    "https://gitlab.example.com.evil.example.com/group/repo/-/merge_requests/7",
+    "http://gitlab.example.com/group/repo/-/merge_requests/7",
+    "https://gitlab.example.com:8443/group/repo/-/merge_requests/7",
+    "https://oauth2:secret@gitlab.example.com/group/repo/-/merge_requests/7",
+    "https://evil.example.com\\@gitlab.example.com/group/repo/-/merge_requests/7",
+    "https://gitlab.example.com:bad/group/repo/-/merge_requests/7",
+])
+def test_a_url_of_another_origin_or_with_a_user_is_refused(pr_url):
+    with pytest.raises(runner.InvalidConfigError):
+        runner._check_pr_url(pr_url, "https://gitlab.example.com")
+
+
+@pytest.mark.parametrize("gitlab_url", [
+    "https://gitlab.example.com", "https://GitLab.example.com:443/", "https://gitlab.example.com/gitlab"])
+def test_a_url_of_the_configured_origin_is_accepted(gitlab_url):
+    runner._check_pr_url("https://gitlab.example.com/group/repo/-/merge_requests/7", gitlab_url)
+
+
+@pytest.mark.parametrize(("url", "expected"), [
+    ("https://oauth2:secret@host/a/b", "https://host/a/b"),
+    ("https://a@b@host:8080/x?y=@z", "https://host:8080/x?y=@z"),
+    ("https://host/@group", "https://host/@group"),
+    ("not a url", "not a url"),
+])
+def test_credentials_in_the_url_are_not_written_out(url, expected):
+    assert runner._without_userinfo(url) == expected
+
+
+def test_the_engine_never_runs_for_another_host(monkeypatch, tmp_path):
+    monkeypatch.setattr(agent_module, "PRAgent", Mock(side_effect=AssertionError("the engine must not run")))
+    path = tmp_path / "result.json"
+    url = "https://oauth2:secret@evil.example.com/group/repo/-/merge_requests/7"
+    assert runner.main(["--pr_url", url, "--json-output", str(path)]) == 2
+    document = json.loads(path.read_text(encoding="utf-8"))
+    assert document["error"]["type"] == "invalid_config"
+    assert "secret" not in json.dumps(document)
+
+
+# --- chunked reviews under a cost limit --------------------------------------------------------
+
+@pytest.mark.parametrize(("limit", "parallel"), [(Decimal(1), False), (None, True)])
+def test_chunk_calls_run_one_at_a_time_only_under_a_cost_limit(limit, parallel):
+    token = headless_run.set(HeadlessRun(max_cost_usd=limit))
+    try:
+        assert (not cost_is_limited()) is parallel
+    finally:
+        headless_run.reset(token)
+
+
+async def test_serial_chunks_stop_at_the_cost_limit():
+    details = init_run_details()
+    run = HeadlessRun(max_cost_usd=Decimal(1), details=details)
+
+    async def call(_item):
+        check_cost_budget()
+        await asyncio.sleep(0)
+        record_ai_call(None, model="m", cost_usd=Decimal("0.6"))
+
+    token = headless_run.set(run)
+    try:
+        results = await run_chunk_batch(range(6), call, parallel=not cost_is_limited())
+    finally:
+        headless_run.reset(token)
+
+    assert [isinstance(result, BudgetExceededError) for result in results] == [False, False, True, True, True, True]

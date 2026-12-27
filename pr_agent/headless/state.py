@@ -64,6 +64,12 @@ def record_exploration(stats: dict) -> None:
         run.exploration = dict(stats)
 
 
+def cost_is_limited() -> bool:
+    """Whether model calls must run one at a time, so that each sees what the earlier ones cost."""
+    run = headless_run.get()
+    return run is not None and run.max_cost_usd is not None
+
+
 def check_cost_budget() -> None:
     """Refuse the next model call once the cost limit is reached.
 

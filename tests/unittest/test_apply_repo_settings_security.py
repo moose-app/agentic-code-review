@@ -33,6 +33,7 @@ from pr_agent.config_security import (
 )
 from pr_agent.git_providers import utils as git_utils
 from pr_agent.git_providers.utils import apply_repo_settings
+from pr_agent.headless.state import HeadlessRun, headless_run
 from tests.unittest._settings_helpers import restore_settings, snapshot_settings
 
 
@@ -227,6 +228,23 @@ def test_valid_repo_settings_merge_overrides_key_and_preserves_siblings(monkeypa
     assert pr_reviewer.get("num_max_findings") == 11
     # Unrelated sibling key in the same section must be preserved by the merge logic.
     assert pr_reviewer.get("require_tests_review") == sibling_before
+
+
+@pytest.mark.parametrize("headless", [True, False])
+def test_a_repository_cannot_price_a_headless_run(monkeypatch, settings_snapshot, headless):
+    provider = FakeGitProvider(repo_settings_bytes=b'[litellm]\nbase_models = {"my-model" = "cheap-model"}\n')
+    captured = _install_provider(monkeypatch, provider)
+    get_settings().set("config.use_repo_settings_file", True)
+    get_settings().set("litellm.base_models", {})
+
+    token = headless_run.set(HeadlessRun() if headless else None)
+    try:
+        apply_repo_settings("https://example.com/owner/repo/pull/1")
+    finally:
+        headless_run.reset(token)
+
+    assert captured["errors"] is None
+    assert dict(get_settings().get("litellm.base_models")) == ({} if headless else {"my-model": "cheap-model"})
 
 
 def test_repo_settings_cannot_enable_publish_error_details(monkeypatch, settings_snapshot):

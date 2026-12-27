@@ -21,9 +21,9 @@ python -m pr_agent.headless \
 
 | Option | Meaning |
 | --- | --- |
-| `--pr_url` | The merge request. Required. |
+| `--pr_url` | The merge request. Required. Its scheme, host and port must be those of `gitlab.url`, with no user name. |
 | `--json-output` | File that receives the result, or the error. Its directory must be writable. Required. |
-| `--head-commit` | Commit to review. Default: `headless_review.head_commit`, else the merge request's current head. |
+| `--head-commit` | Commit to review. Default: `headless_review.head_commit`, else the merge request's head when the run starts. |
 | `--traceparent`, `--tracestate` | The caller's W3C trace context. Default: the `TRACEPARENT` and `TRACESTATE` environment variables. |
 | after `--` | `--section.key=value` overrides, with the same host-only restrictions as other commands. |
 
@@ -58,7 +58,9 @@ The exploration also stops at `agentic_review.max_iterations` and `agentic_revie
 
 The cost is LiteLLM's estimate, checked before each call. Calls that are already running can take the run over the
 limit, and if the last call does, its review is still returned. If the cost of a call is unknown while a limit is
-set, the next call is refused. For a gateway model that LiteLLM cannot price, map it in `litellm.base_models`.
+set, the next call is refused. For a gateway model that LiteLLM cannot price, map it in `litellm.base_models` in the
+host's configuration; a repository's value is ignored. With a limit set, the calls of a chunked review run one at a
+time. A run that ends over the limit has the `cost_limit_exceeded` warning.
 
 ## Output
 
@@ -87,7 +89,8 @@ Errors name exception classes and never quote their messages, which can hold URL
 them. A missing file means that the arguments could not be parsed (exit code 2) or that the process was killed, for
 example for using too much memory.
 
-A failed exploration does not fail the review: see `exploration.outcome`. `resources` reports peak memory. The value
+A failed exploration does not fail the review: it adds the `exploration_failed` warning, and `exploration.outcome`
+names the stage. `resources` reports peak memory. The value
 for child processes is that of the largest one, normally the codegraph indexer.
 
 The exploration can clone only from a GitLab host whose name contains `gitlab.`; on any other host it ends with

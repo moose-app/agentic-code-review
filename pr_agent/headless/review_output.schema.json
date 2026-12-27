@@ -92,7 +92,7 @@
         }
       }
     },
-    "warnings": {"type": "array", "items": {"enum": ["invalid_findings_dropped", "repo_config_invalid"]}},
+    "warnings": {"type": "array", "items": {"enum": ["invalid_findings_dropped", "repo_config_invalid", "exploration_failed", "cost_limit_exceeded"]}},
     "skip_reason": {"enum": ["policy", "nothing_to_review", null]},
     "error": {
       "type": ["object", "null"],

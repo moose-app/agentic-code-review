@@ -118,6 +118,26 @@ def test_a_review_without_findings_has_an_empty_list(value):
     assert output.normalize_findings({"key_issues_to_review": value}) == ({"key_issues_to_review": []}, 0)
 
 
+@pytest.mark.parametrize(("outcome", "expected"), [
+    ("failed:clone", ["exploration_failed"]), ("failed:explore", ["exploration_failed"]), ("skipped:busy", []),
+    ("ok", []),
+])
+def test_a_failed_exploration_is_a_warning(run, outcome, expected):
+    run.exploration = {"outcome": outcome}
+    document = _build("ok", run, data=DATA, reviewed_commit=SHA)
+    assert document["warnings"] == expected
+    assert _violations(document) == []
+
+
+@pytest.mark.parametrize(("limit", "expected"), [("0.1", ["cost_limit_exceeded"]), ("10", [])])
+def test_ending_over_the_cost_limit_is_a_warning(run, limit, expected):
+    run.max_cost_usd = Decimal(limit)
+    run.details = SimpleNamespace(total_cost_usd=Decimal("0.5"), cost_status="complete")
+    document = _build("ok", run, data=DATA, reviewed_commit=SHA)
+    assert document["warnings"] == expected
+    assert _violations(document) == []
+
+
 # --- error classification ----------------------------------------------------------------------
 
 def _caused(error, cause):

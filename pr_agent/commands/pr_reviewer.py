@@ -149,6 +149,7 @@ from pr_agent.git_providers.git_provider import (
     format_persistent_update_header,
     get_main_pr_language,
 )
+from pr_agent.headless.state import cost_is_limited
 from pr_agent.log import get_logger
 from pr_agent.servers.help import HelpMessage
 
@@ -1805,6 +1806,7 @@ class PRReviewer:
         predictions = await run_chunk_batch(
             pending_indices,
             _run_chunk,
+            parallel=not cost_is_limited(),
             stagger_first=self.ai_handler.prompt_cache_active(model, prompt_tokens=budget_tokens),
             reporter=self._chunk_progress,
         )

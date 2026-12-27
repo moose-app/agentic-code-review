@@ -139,6 +139,26 @@ def test_provider_is_read_only_and_pinned_only_in_a_headless_run(monkeypatch, he
     assert ("put", "/projects/1") not in calls if headless else ("put", "/projects/1") in calls
 
 
+@pytest.mark.parametrize("headless", [True, False])
+def test_a_headless_run_without_a_commit_pins_the_head_at_start(monkeypatch, headless):
+    """A push during the run must not reach the commit messages or links of the reviewed diff."""
+    client, _ = _client()
+
+    def http_request(verb, path, *args, **kwargs):
+        return _Response({"id": 1, "iid": 7, "sha": PINNED})
+
+    client.http_request = http_request
+    monkeypatch.setattr(gitlab_provider.gitlab, "Gitlab", lambda **_kwargs: client)
+    monkeypatch.setattr(gitlab_provider, "get_settings", lambda: {
+        "GITLAB.URL": "https://gitlab.example.com", "GITLAB.PERSONAL_ACCESS_TOKEN": "token"})
+    token = headless_run.set(HeadlessRun() if headless else None)
+    try:
+        provider = GitLabProvider("https://gitlab.example.com/group/repo/-/merge_requests/7")
+    finally:
+        headless_run.reset(token)
+    assert provider._pinned_head_sha == (PINNED if headless else "")
+
+
 # --- pinned commit -----------------------------------------------------------------------------
 
 def _change(path):

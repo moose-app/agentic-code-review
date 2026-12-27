@@ -79,6 +79,11 @@ def build_output(status: str, *, pr_url: str, engine_version: str, run, duration
         if dropped:
             warnings.append("invalid_findings_dropped")
     exploration = {key: run.exploration[key] for key in _EXPLORATION_KEYS if key in run.exploration}
+    cost = _cost(run.details, run.max_cost_usd)
+    if str(exploration.get("outcome", "")).startswith("failed"):
+        warnings.append("exploration_failed")
+    if cost["usd"] is not None and cost["limit_usd"] is not None and cost["usd"] > cost["limit_usd"]:
+        warnings.append("cost_limit_exceeded")
     return {
         "schema_version": SCHEMA_VERSION,
         "status": status,
@@ -91,7 +96,7 @@ def build_output(status: str, *, pr_url: str, engine_version: str, run, duration
         "coverage": data.get("coverage"),
         "exploration": exploration or None,
         "usage": _usage(run.details),
-        "cost": _cost(run.details, run.max_cost_usd),
+        "cost": cost,
         "duration_sec": round(duration_sec, 1),
         "resources": {
             "peak_rss_mb": _peak_rss_mb(resource.RUSAGE_SELF),

@@ -14,6 +14,7 @@ import threading
 import time
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
+from urllib.parse import urlsplit
 
 from pr_agent.algo.run_output import get_version
 from pr_agent.config_loader import get_settings
@@ -98,6 +99,31 @@ def _head_commit(args, settings) -> str:
     return commit
 
 
+def _origin(url: str) -> tuple[str, str, int]:
+    parts = urlsplit(url)
+    if "@" in parts.netloc:
+        raise ValueError("userinfo")
+    return parts.scheme, parts.hostname or "", parts.port or (443 if parts.scheme == "https" else 80)
+
+
+def _check_pr_url(pr_url: str, gitlab_url: str) -> None:
+    """The exploration clones from the host in ``pr_url`` and sends the token there."""
+    try:
+        same = _origin(pr_url) == _origin(gitlab_url)
+    except ValueError:  # userinfo or a malformed port
+        same = False
+    if not same:
+        raise InvalidConfigError("--pr_url must have the scheme, host and port of gitlab.url, and no user name.")
+
+
+def _without_userinfo(url: str) -> str:
+    scheme, separator, rest = url.partition("://")
+    if not separator:
+        return url
+    authority = re.split(r"[/?#]", rest, maxsplit=1)[0]
+    return f"{scheme}://{authority.rpartition('@')[2]}{rest[len(authority):]}"
+
+
 def _check_request(args) -> None:
     from pr_agent.agent.pr_agent import _validation_args
     from pr_agent.algo.cli_args import CliArgs
@@ -109,6 +135,7 @@ def _check_request(args) -> None:
         raise InvalidConfigError("config.git_provider is unknown.") from error
     if not provider_class.supports_headless_review:
         raise InvalidConfigError("config.git_provider does not support headless reviews; set it to gitlab.")
+    _check_pr_url(args.pr_url, str(get_settings().get("GITLAB.URL", None) or "https://gitlab.com"))
     # Anything else, such as "-i", would change what is reviewed.
     if any(not _OVERRIDE_RE.fullmatch(argument) for argument in args.overrides):
         raise InvalidConfigError("Only --section.key=value overrides are accepted.")
@@ -184,7 +211,7 @@ class _Job:
 
     def finish(self, status: str, exit_code: int, **fields) -> int:
         document = output.build_output(
-            status, pr_url=self.args.pr_url, engine_version=get_version(), run=self.run,
+            status, pr_url=_without_userinfo(self.args.pr_url), engine_version=get_version(), run=self.run,
             duration_sec=time.monotonic() - self.started, **fields)
         return self.out.write(document, exit_code)
 

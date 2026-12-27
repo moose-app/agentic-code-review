@@ -377,9 +377,9 @@ class GitLabProvider(GitProvider):
         except (GitlabError, RequestException, ValueError) as e:
             get_logger().error(f"Failed to create GitLab instance: {e}")
             raise ValueError(f"Unable to authenticate with GitLab: {e}") from e
-        if (headless := current_headless_run()) is not None:
+        headless = current_headless_run()
+        if headless is not None:
             block_gitlab_writes(self.gl)
-            self._pinned_head_sha = headless.head_commit
         self.max_comment_chars = 65000
         self.id_project = None
         self.id_mr = None
@@ -396,6 +396,9 @@ class GitLabProvider(GitProvider):
         self._submodule_web_urls: dict[str, str] = {}
         self.pr_url = merge_request_url
         self._set_merge_request(merge_request_url)
+        if headless is not None:
+            # Without a requested commit, pin the current head: a later push must not reach part of the review.
+            self._pinned_head_sha = headless.head_commit or getattr(self.mr, "sha", None) or ""
         self.RE_HUNK_HEADER = re.compile(
             r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@[ ]?(.*)")
         self.incremental = incremental
