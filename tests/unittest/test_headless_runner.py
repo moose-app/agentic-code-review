@@ -4,6 +4,7 @@ import asyncio
 import json
 import os
 import tempfile
+import time
 from decimal import Decimal
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -342,3 +343,29 @@ async def test_serial_chunks_stop_at_the_cost_limit():
         headless_run.reset(token)
 
     assert [isinstance(result, BudgetExceededError) for result in results] == [False, False, True, True, True, True]
+
+
+# --- overrides ---------------------------------------------------------------------------------
+
+@pytest.mark.parametrize(("argument", "allowed"), [
+    ("--pr_reviewer.num_max_findings=5", True), ("--pr_reviewer__num_max_findings=a=b\nc", True),
+    ("--section.key=", True), ("-i", False), ("--no_value", False), ("--plain=1", False), ("--a .b=1", False),
+    ("--.=1", False), ("x.y=1", False),
+])
+def test_override_shape(argument, allowed):
+    assert runner._is_override(argument) is allowed
+
+
+def test_a_hostile_override_is_rejected_in_linear_time():
+    started = time.monotonic()
+    assert not runner._is_override("--" + "." * 200_000)
+    assert time.monotonic() - started < 1
+
+
+def test_a_hard_stop_kills_the_running_commands(tmp_path, monkeypatch):
+    killed = []
+    monkeypatch.setattr(runner, "kill_running_commands", lambda: killed.append(True))
+    job = runner._Job(SimpleNamespace(pr_url=URL), output.OutputFile(str(tmp_path / "r.json")),
+                      exit_process=lambda _code: None)
+    job.stop_now(errors.INTERRUPTED)
+    assert killed == [True]

@@ -230,21 +230,29 @@ def test_valid_repo_settings_merge_overrides_key_and_preserves_siblings(monkeypa
     assert pr_reviewer.get("require_tests_review") == sibling_before
 
 
+@pytest.mark.parametrize(("section", "key"), [
+    ("litellm", "base_models"), ("litellm", "model_id"), ("litellm", "model_ids"), ("litellm", "custom_llm_provider"),
+    ("litellm", "extra_body"), ("openai", "deployment_id"), ("openai", "fallback_deployments"),
+    ("openrouter", "provider_order"), ("aws", "region"), ("model_routing", "enable"),
+])
 @pytest.mark.parametrize("headless", [True, False])
-def test_a_repository_cannot_price_a_headless_run(monkeypatch, settings_snapshot, headless):
-    provider = FakeGitProvider(repo_settings_bytes=b'[litellm]\nbase_models = {"my-model" = "cheap-model"}\n')
+def test_a_repository_cannot_choose_the_backend_of_a_headless_run(
+        monkeypatch, settings_snapshot, headless, section, key):
+    provider = FakeGitProvider(repo_settings_bytes=f'[{section}]\n{key} = "from-repo"\n'.encode())
     captured = _install_provider(monkeypatch, provider)
     get_settings().set("config.use_repo_settings_file", True)
-    get_settings().set("litellm.base_models", {})
+    original = get_settings().get(f"{section}.{key}")
 
     token = headless_run.set(HeadlessRun() if headless else None)
     try:
         apply_repo_settings("https://example.com/owner/repo/pull/1")
     finally:
         headless_run.reset(token)
+    applied = get_settings().get(f"{section}.{key}")
+    get_settings().set(f"{section}.{key}", original)
 
     assert captured["errors"] is None
-    assert dict(get_settings().get("litellm.base_models")) == ({} if headless else {"my-model": "cheap-model"})
+    assert applied == (original if headless else "from-repo")
 
 
 def test_repo_settings_cannot_enable_publish_error_details(monkeypatch, settings_snapshot):

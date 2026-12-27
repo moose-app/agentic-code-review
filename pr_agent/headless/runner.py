@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 from urllib.parse import urlsplit
 
+from pr_agent.algo.agentic.sandbox import kill_running_commands
 from pr_agent.algo.run_output import get_version
 from pr_agent.config_loader import get_settings
 from pr_agent.headless import errors, output
@@ -27,7 +28,6 @@ DEFAULT_EXPLORE_TIMEOUT_SEC = 600
 # Cancellation cannot interrupt a blocking GitLab request or git command, so past this margin the process is ended.
 HARD_STOP_GRACE_SEC = 30
 _COMMIT_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
-_OVERRIDE_RE = re.compile(r"--[^=\s]+[._][^=\s]+=.*", re.DOTALL)
 
 
 class InvalidConfigError(HeadlessReviewError):
@@ -124,11 +124,21 @@ def _without_userinfo(url: str) -> str:
     return f"{scheme}://{authority.rpartition('@')[2]}{rest[len(authority):]}"
 
 
+def _is_override(argument: str) -> bool:
+    """Whether ``argument`` is --section.key=value. Not a regex: the obvious one backtracks quadratically."""
+    key, separator, _ = argument.partition("=")
+    name = key[3:-1]
+    return (bool(separator) and key.startswith("--") and ("." in name or "_" in name)
+            and not any(character.isspace() for character in key))
+
+
 def _check_request(args) -> None:
     from pr_agent.agent.pr_agent import _validation_args
     from pr_agent.algo.cli_args import CliArgs
     from pr_agent.git_providers import get_git_provider
+    from pr_agent.git_providers.utils import apply_host_settings
 
+    apply_host_settings()  # the extra config may set gitlab.url
     try:
         provider_class = get_git_provider()
     except ValueError as error:
@@ -137,7 +147,7 @@ def _check_request(args) -> None:
         raise InvalidConfigError("config.git_provider does not support headless reviews; set it to gitlab.")
     _check_pr_url(args.pr_url, str(get_settings().get("GITLAB.URL", None) or "https://gitlab.com"))
     # Anything else, such as "-i", would change what is reviewed.
-    if any(not _OVERRIDE_RE.fullmatch(argument) for argument in args.overrides):
+    if not all(_is_override(argument) for argument in args.overrides):
         raise InvalidConfigError("Only --section.key=value overrides are accepted.")
     allowed, _ = CliArgs.validate_user_args(_validation_args(args.overrides))
     if not allowed:
@@ -181,21 +191,25 @@ async def _review(args, run: HeadlessRun, work_dir: str) -> Outcome:
 
     if result is RequestOutcome.SKIPPED:
         return Outcome(skip_reason="policy")
-    if run.budget_error is not None:
+    data = None
+    if os.path.exists(review_path):
+        with open(review_path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    # A refused call that only cost some chunks leaves a partial review, which is returned.
+    partial = bool(data and (data.get("coverage") or {}).get("failed_chunks"))
+    if run.budget_error is not None and not partial:
         raise run.budget_error
     if run.error is not None:
         raise run.error
     if result is not True or getattr(run.details, "command_failed", False):
         raise RuntimeError("the review failed without reporting an error")
-    if not os.path.exists(review_path):
+    if data is None:
         return Outcome(skip_reason="nothing_to_review")
 
     # The provider answers with the head of the diff the model was given, not with the requested commit.
     reviewed_commit = _loaded_provider(args.pr_url).get_pr_head_sha()
     if not reviewed_commit or (run.head_commit and reviewed_commit != run.head_commit):
         raise HeadCommitMismatchError(f"Reviewed {reviewed_commit or 'an unknown commit'}.")
-    with open(review_path, encoding="utf-8") as fh:
-        data = json.load(fh)
     warnings = ("repo_config_invalid",) if run.config_error else ()
     return Outcome(data=data, reviewed_commit=reviewed_commit, warnings=warnings)
 
@@ -228,6 +242,7 @@ class _Job:
         exit_code = errors.EXIT_CODES[errors.INTERNAL]
         try:
             exit_code = self.fail(error_type)
+            kill_running_commands()  # they lead their own process groups and would outlive os._exit
             shutil.rmtree(self.work_dir, ignore_errors=True)
             sys.stdout.flush()
             sys.stderr.flush()

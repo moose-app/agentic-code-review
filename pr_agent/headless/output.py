@@ -2,6 +2,7 @@
 
 import json
 import os
+import re
 import resource
 import sys
 import tempfile
@@ -19,6 +20,9 @@ _EXPLORATION_KEYS = ("outcome", "wall_clock_sec", "clone_sec", "index", "index_s
                      "completion_tokens", "citations_dropped")
 _ISSUE_TEXT_KEYS = ("relevant_file", "issue_header", "issue_content")
 _ISSUE_LINE_KEYS = ("start_line", "end_line")
+_NO_ISSUES_RE = re.compile(
+    r"(?:(?:no|none|n/a|nothing|no (?:\w+ )?(?:issues?|concerns?)(?: (?:found|detected|identified))?)\.?)?",
+    re.IGNORECASE)
 
 
 def _peak_rss_mb(who: int) -> float:
@@ -63,7 +67,9 @@ def normalize_findings(review: dict) -> tuple[dict, int]:
             kept.append({**issue, **text, **lines})
         else:
             dropped += 1
-    if issues and not isinstance(issues, (list, str)):  # a string is the model's "no issues" answer
+    if isinstance(issues, str):
+        dropped += not _NO_ISSUES_RE.fullmatch(issues.strip())  # prose can hold a real finding
+    elif issues and not isinstance(issues, list):
         dropped += 1
     return {**review, "key_issues_to_review": kept}, dropped
 
@@ -84,6 +90,8 @@ def build_output(status: str, *, pr_url: str, engine_version: str, run, duration
         warnings.append("exploration_failed")
     if cost["usd"] is not None and cost["limit_usd"] is not None and cost["usd"] > cost["limit_usd"]:
         warnings.append("cost_limit_exceeded")
+    if status == STATUS_OK and (data.get("coverage") or {}).get("failed_chunks"):
+        warnings.append("partial_review")
     return {
         "schema_version": SCHEMA_VERSION,
         "status": status,

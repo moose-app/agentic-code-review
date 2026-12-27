@@ -3903,6 +3903,8 @@ class LiteLLMAIHandler(BaseAiHandler):
 
         # Bedrock returns a successful response whose content is the guardrail's block message.
         if bedrock_guardrail_config and request_provider == "bedrock" and finish_reason == "content_filter":
+            if current_headless_run() is not None:
+                self._record_completion_metadata(response_obj, model=model)
             raise ValueError(
                 f"Bedrock guardrail {bedrock_guardrail_config['guardrailIdentifier']} "
                 f"(version {bedrock_guardrail_config['guardrailVersion']}) blocked the {user_model} request"
@@ -4012,6 +4014,27 @@ class LiteLLMAIHandler(BaseAiHandler):
                     else:
                         stream_cleanup.append(response)
 
+    @staticmethod
+    @contextlib.contextmanager
+    def _counting_failed_call(model, response=None):
+        """Count a call that the provider answered, or may have billed, and that then failed.
+
+        Without ``response`` the cost is unknown, which a headless review's cost limit does not accept.
+        """
+        try:
+            yield
+        except Exception:
+            if current_headless_run() is not None:
+                LiteLLMAIHandler._record_completion_metadata(response, model=model)
+            raise
+
+    async def _request_completion(self, model: str, kwargs: dict):
+        try:
+            return await self._acompletion(**kwargs)
+        except openai.APITimeoutError:  # the provider may have done, and billed, the work
+            with self._counting_failed_call(model):
+                raise
+
     async def _get_completion(self, *, _stream_cleanup=None, _tool_mode=False, **kwargs):
         """
         Wrapper that automatically handles streaming for required models.
@@ -4038,14 +4061,15 @@ class LiteLLMAIHandler(BaseAiHandler):
                 )
             else:
                 get_logger().info(f"Using streaming mode for model {model}")
-            response = await self._acompletion(**kwargs)
-            if _tool_mode:
-                return await handle_streaming_tool_response(response, model=model, stream_cleanup=_stream_cleanup)
-            if _stream_cleanup is None:
-                return await _handle_streaming_response(response, model=model)
-            return await _handle_streaming_response(response, model=model, stream_cleanup=_stream_cleanup)
-        else:
-            response = await self._acompletion(**kwargs)
+            response = await self._request_completion(model, kwargs)
+            with self._counting_failed_call(model):
+                if _tool_mode:
+                    return await handle_streaming_tool_response(response, model=model, stream_cleanup=_stream_cleanup)
+                if _stream_cleanup is None:
+                    return await _handle_streaming_response(response, model=model)
+                return await _handle_streaming_response(response, model=model, stream_cleanup=_stream_cleanup)
+        response = await self._request_completion(model, kwargs)
+        with self._counting_failed_call(model, response):
             if _tool_mode:
                 return tool_completion_from_response(response, model)
             if response is None or len(response["choices"]) == 0:

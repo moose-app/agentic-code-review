@@ -830,6 +830,8 @@ class GitLabProvider(GitProvider):
             raise IncompleteGitLabDiffError(
                 f"GitLab merge request {self.id_mr} has no complete diff for commit {pinned} "
                 f"(state {version.get('state')}, {count or 'unknown'} files)")
+        if not changes and count != "0":  # GitLab has not collected the diff, so it is not an empty one
+            raise GitLabDiffNotReadyError(f"GitLab merge request {self.id_mr} diff of commit {pinned} is not ready")
         diff_refs = {"base_sha": version.get("base_commit_sha"), "start_sha": version.get("start_commit_sha"),
                      "head_sha": pinned}
         if changes and not diff_refs["base_sha"]:

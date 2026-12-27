@@ -113,7 +113,12 @@ def test_finding_text_loses_the_newline_of_yaml_block_scalars():
     assert output.normalize_findings({"key_issues_to_review": [issue]}) == ({"key_issues_to_review": [ISSUE]}, 0)
 
 
-@pytest.mark.parametrize("value", [None, [], "No major issues"])
+def test_findings_written_as_prose_are_counted_as_dropped():
+    review = {"key_issues_to_review": "add() subtracts instead of adding.\n"}
+    assert output.normalize_findings(review) == ({"key_issues_to_review": []}, 1)
+
+
+@pytest.mark.parametrize("value", [None, [], "No major issues", "No\n", "none.", "N/A", "No issues found.", ""])
 def test_a_review_without_findings_has_an_empty_list(value):
     assert output.normalize_findings({"key_issues_to_review": value}) == ({"key_issues_to_review": []}, 0)
 

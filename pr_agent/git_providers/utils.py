@@ -30,6 +30,8 @@ from pr_agent.git_providers.git_provider import get_config_branch
 from pr_agent.headless.state import current_headless_run, record_config_error
 from pr_agent.log import get_logger
 
+_HEADLESS_HOST_ONLY_SECTIONS = frozenset(
+    {"aws", "bedrock", "litellm", "model_routing", "openai", "openrouter", "vertexai"})
 _MAX_EXTRA_CONFIG_BYTES = 1 * 1024 * 1024  # 1 MB cap for a remote .toml
 _FETCH_TIMEOUT_SECONDS = 10
 # Hard ceiling on the number of per-directory `.pr_agent.toml` files applied per MR,
@@ -659,11 +661,10 @@ def _apply_repo_settings_file(repo_settings_file, repo_settings_scope="repo"):
                 contents = {k: v for k, v in contents.items() if not is_repo_host_only_key(section, k)}
                 if not contents:
                     continue
-        if section_name == "litellm" and current_headless_run() is not None:
-            # base_models sets the price that max_cost_usd counts, so the reviewed repository must not choose it.
-            contents = {k: v for k, v in contents.items() if canonical_setting_name(k) != "base_models"}
-            if not contents:
-                continue
+        if section_name in _HEADLESS_HOST_ONLY_SECTIONS and current_headless_run() is not None:
+            # They choose the backend that serves a call and the price that max_cost_usd counts.
+            get_logger().warning(f"Ignoring section [{section}] from repo settings: host-only in a headless review")
+            continue
         section_dict = copy.deepcopy(get_settings().as_dict().get(section.upper(), {}))
         if repo_settings_scope == "per_directory":
             previous = vars(get_settings()).setdefault("_per_directory_original_values", {})

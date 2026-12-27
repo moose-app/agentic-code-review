@@ -70,6 +70,13 @@ def cost_is_limited() -> bool:
     return run is not None and run.max_cost_usd is not None
 
 
+def exploration_cost_spent() -> bool:
+    """Whether the exploration must stop calling tools: the other half of the cost limit is the review's."""
+    run = headless_run.get()
+    return (run is not None and run.max_cost_usd is not None and run.details is not None
+            and run.details.total_cost_usd >= run.max_cost_usd / 2)
+
+
 def check_cost_budget() -> None:
     """Refuse the next model call once the cost limit is reached.
 

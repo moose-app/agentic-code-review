@@ -51,6 +51,15 @@ class CommandFailed(Exception):
     pass
 
 
+_running: set = set()  # processes started here that have not been reaped
+
+
+def kill_running_commands() -> None:
+    """Kill every running command's process group, for a caller that exits without unwinding their tasks."""
+    for process in list(_running):
+        _kill_group(process)
+
+
 async def run_command(argv: list[str], *, cwd: str, env: dict, timeout: float, max_bytes: int) -> tuple[int, bytes]:
     """Run ``argv`` (no shell); return ``(returncode, stdout)`` with stdout cut at ``max_bytes``.
 
@@ -68,6 +77,7 @@ async def run_command_with_stderr(argv: list[str], *, cwd: str, env: dict, timeo
         *argv, cwd=cwd, env=env, stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
         stderr=asyncio.subprocess.PIPE if stderr_max_bytes else asyncio.subprocess.DEVNULL, start_new_session=True,
     )
+    _running.add(process)
     try:
         reads = [_read_capped(process, max_bytes)]
         if stderr_max_bytes:
@@ -81,6 +91,7 @@ async def run_command_with_stderr(argv: list[str], *, cwd: str, env: dict, timeo
         _kill_group(process)
         if process.returncode is None:
             await process.wait()
+        _running.discard(process)
 
 
 async def _drain_capped(stream, max_bytes: int) -> bytes:

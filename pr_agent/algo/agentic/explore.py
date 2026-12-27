@@ -148,6 +148,9 @@ async def build_explore_context(reviewer, files, settings: AgenticSettings) -> s
         except TimeoutError:
             stats["outcome"] = "failed:deadline"
             run.notes = ""
+        except asyncio.CancelledError:
+            stats["outcome"] = "failed:cancelled"
+            raise
         except Exception as e:
             stats.setdefault("failed_stage", "explore")
             stats["outcome"] = f"failed:{stats['failed_stage']}"
