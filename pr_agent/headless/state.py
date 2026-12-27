@@ -17,6 +17,10 @@ class HeadCommitMismatchError(HeadlessReviewError):
     """The commit that was asked for is not the commit that can be, or was, reviewed."""
 
 
+class ExtraConfigError(HeadlessReviewError):
+    """The host's extra configuration could not be loaded."""
+
+
 class BudgetExceededError(HeadlessReviewError):
     """The run's cost limit does not allow another model call."""
 
@@ -70,11 +74,19 @@ def cost_is_limited() -> bool:
     return run is not None and run.max_cost_usd is not None
 
 
-def exploration_cost_spent() -> bool:
-    """Whether the exploration must stop calling tools: the other half of the cost limit is the review's."""
+def run_cost() -> Decimal:
     run = headless_run.get()
-    return (run is not None and run.max_cost_usd is not None and run.details is not None
-            and run.details.total_cost_usd >= run.max_cost_usd / 2)
+    return Decimal(0) if run is None or run.details is None else run.details.total_cost_usd
+
+
+def exploration_cost_spent(last_turn_cost: Decimal) -> bool:
+    """Whether the exploration must stop calling tools: the other half of the cost limit is the review's.
+
+    Leaves room for one more tool turn and the notes turn, each estimated at the last turn's cost.
+    """
+    run = headless_run.get()
+    return (run is not None and run.max_cost_usd is not None
+            and run_cost() + 2 * last_turn_cost >= run.max_cost_usd / 2)
 
 
 def check_cost_budget() -> None:
@@ -89,8 +101,8 @@ def check_cost_budget() -> None:
     if details.total_cost_usd >= run.max_cost_usd:
         message = f"cost limit of {run.max_cost_usd} USD reached"
     elif details.num_ai_calls > details.known_cost_call_count:
-        message = ("the cost of a model call is unknown, so the cost limit cannot be enforced; "
-                   "map the model to a priced one in litellm.base_models")
+        message = ("the cost of a model call is unknown, so the cost limit cannot be enforced; the call failed "
+                   "or timed out, or its model needs a price in litellm.base_models")
     else:
         return
     run.budget_error = BudgetExceededError(message)

@@ -4031,9 +4031,14 @@ class LiteLLMAIHandler(BaseAiHandler):
     async def _request_completion(self, model: str, kwargs: dict):
         try:
             return await self._acompletion(**kwargs)
-        except openai.APITimeoutError:  # the provider may have done, and billed, the work
-            with self._counting_failed_call(model):
-                raise
+        except openai.APIError as error:
+            # Count it unless the provider refused it: it may have done, and billed, the work.
+            status = getattr(error, "status_code", None)
+            refused = _is_rejected_request(error) or (isinstance(status, int) and 400 <= status < 500)
+            if isinstance(error, openai.APITimeoutError) or not refused:
+                with self._counting_failed_call(model):
+                    raise
+            raise
 
     async def _get_completion(self, *, _stream_cleanup=None, _tool_mode=False, **kwargs):
         """

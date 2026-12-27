@@ -255,6 +255,25 @@ def test_a_repository_cannot_choose_the_backend_of_a_headless_run(
     assert applied == (original if headless else "from-repo")
 
 
+@pytest.mark.parametrize("headless", [True, False])
+def test_a_repository_can_still_turn_off_message_logging(monkeypatch, settings_snapshot, headless):
+    provider = FakeGitProvider(repo_settings_bytes=b"[litellm]\nturn_off_message_logging = true\n")
+    _install_provider(monkeypatch, provider)
+    get_settings().set("config.use_repo_settings_file", True)
+    original = get_settings().get("litellm.turn_off_message_logging")
+    get_settings().set("litellm.turn_off_message_logging", False)
+
+    token = headless_run.set(HeadlessRun() if headless else None)
+    try:
+        apply_repo_settings("https://example.com/owner/repo/pull/1")
+    finally:
+        headless_run.reset(token)
+    applied = get_settings().get("litellm.turn_off_message_logging")
+    get_settings().set("litellm.turn_off_message_logging", original)
+
+    assert applied is True
+
+
 def test_repo_settings_cannot_enable_publish_error_details(monkeypatch, settings_snapshot):
     provider = FakeGitProvider(
         repo_settings_bytes=b"[pr_reviewer]\npublish_error_details = true\nnum_max_findings = 11\n"

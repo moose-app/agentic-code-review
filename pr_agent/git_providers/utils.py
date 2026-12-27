@@ -365,8 +365,11 @@ def _extra_config_disables_message_logging(contents: dict | None) -> bool:
     return disabled
 
 
-def apply_host_settings():
-    """Merge CONFIG.EXTRA_CONFIG_URL before provider initializers read connection settings."""
+def apply_host_settings() -> bool:
+    """Merge CONFIG.EXTRA_CONFIG_URL before provider initializers read connection settings.
+
+    Return False if a configured extra config could not be loaded.
+    """
     os.environ["AUTO_CAST_FOR_DYNACONF"] = "false"
     extra_source = (
         context.get("automatic_host_settings_source")
@@ -378,6 +381,7 @@ def apply_host_settings():
     # The loaded file may clear its own URL; keep the original selection for this request.
     if context.exists() and isinstance(extra_source, str) and extra_source.strip():
         context["extra_config_source_seen"] = True
+    loaded = True
     try:
         if isinstance(extra_source, str) and extra_source.strip():
             extra_path, extra_is_temp = _resolve_extra_config_to_file(extra_source)
@@ -395,6 +399,7 @@ def apply_host_settings():
                             os.remove(extra_path)
                         except Exception as error:
                             get_logger().error(f"Failed to remove temp extra config {extra_path}: {error}")
+            loaded = trusted_settings is not None
             # Only elevate an effective opt-out that originated in trusted host TOML.
             key = "LITELLM.TURN_OFF_MESSAGE_LOGGING"
             if (
@@ -407,6 +412,7 @@ def apply_host_settings():
             get_logger().warning(f"Ignoring CONFIG.EXTRA_CONFIG_URL: expected str, got {type(extra_source).__name__}")
     finally:
         _restore_authenticated_provider_settings()
+    return loaded
 
 
 def apply_repo_settings(pr_url):
@@ -664,7 +670,12 @@ def _apply_repo_settings_file(repo_settings_file, repo_settings_scope="repo"):
         if section_name in _HEADLESS_HOST_ONLY_SECTIONS and current_headless_run() is not None:
             # They choose the backend that serves a call and the price that max_cost_usd counts.
             get_logger().warning(f"Ignoring section [{section}] from repo settings: host-only in a headless review")
-            continue
+            # A repository may still tighten logging.
+            contents = {k: v for k, v in contents.items()
+                        if section_name == "litellm" and canonical_setting_name(k) == "turn_off_message_logging"
+                        and _as_bool_setting(v, setting_name="LITELLM.TURN_OFF_MESSAGE_LOGGING")}
+            if not contents:
+                continue
         section_dict = copy.deepcopy(get_settings().as_dict().get(section.upper(), {}))
         if repo_settings_scope == "per_directory":
             previous = vars(get_settings()).setdefault("_per_directory_original_values", {})

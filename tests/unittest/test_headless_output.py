@@ -118,7 +118,13 @@ def test_findings_written_as_prose_are_counted_as_dropped():
     assert output.normalize_findings(review) == ({"key_issues_to_review": []}, 1)
 
 
-@pytest.mark.parametrize("value", [None, [], "No major issues", "No\n", "none.", "N/A", "No issues found.", ""])
+def test_a_sentence_that_starts_with_no_can_be_a_finding():
+    review = {"key_issues_to_review": "No validation causes problems."}
+    assert output.normalize_findings(review)[1] == 1
+
+
+@pytest.mark.parametrize("value", [None, [], "No major issues", "No\n", "none.", "N/A", "No issues found.", "",
+                                   "No issues were found.", "No critical bugs.", "There are no issues."])
 def test_a_review_without_findings_has_an_empty_list(value):
     assert output.normalize_findings({"key_issues_to_review": value}) == ({"key_issues_to_review": []}, 0)
 

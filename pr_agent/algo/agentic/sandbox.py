@@ -7,6 +7,7 @@ subprocess gets a scrubbed environment built here, and is run without a shell, w
 import asyncio
 import os
 import signal
+import subprocess
 
 # Read by tools themselves; everything else in the parent environment is dropped.
 _PASSTHROUGH = ("PATH", "LANG", "LC_ALL", "TZ")
@@ -58,6 +59,22 @@ def kill_running_commands() -> None:
     """Kill every running command's process group, for a caller that exits without unwinding their tasks."""
     for process in list(_running):
         _kill_group(process)
+
+
+def run_tracked(argv: list[str], *, check: bool, timeout: float, **kwargs) -> subprocess.CompletedProcess:
+    """``subprocess.run`` in a new process group that kill_running_commands reaches."""
+    with subprocess.Popen(argv, start_new_session=True, **kwargs) as process:
+        _running.add(process)
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except BaseException:
+            _kill_group(process)
+            raise
+        finally:
+            _running.discard(process)
+    if check and process.returncode:
+        raise subprocess.CalledProcessError(process.returncode, argv, stdout, stderr)
+    return subprocess.CompletedProcess(argv, process.returncode, stdout, stderr)
 
 
 async def run_command(argv: list[str], *, cwd: str, env: dict, timeout: float, max_bytes: int) -> tuple[int, bytes]:

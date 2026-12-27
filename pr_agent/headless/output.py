@@ -20,8 +20,10 @@ _EXPLORATION_KEYS = ("outcome", "wall_clock_sec", "clone_sec", "index", "index_s
                      "completion_tokens", "citations_dropped")
 _ISSUE_TEXT_KEYS = ("relevant_file", "issue_header", "issue_content")
 _ISSUE_LINE_KEYS = ("start_line", "end_line")
+# A fixed adjective list: "no validation causes problems" is a finding.
 _NO_ISSUES_RE = re.compile(
-    r"(?:(?:no|none|n/a|nothing|no (?:\w+ )?(?:issues?|concerns?)(?: (?:found|detected|identified))?)\.?)?",
+    r"(?:(?:no|none|n/a|nothing|(?:there (?:are|were) )?no(?: (?:major|critical|significant|key|serious|notable))?"
+    r" (?:issues?|concerns?|bugs?|problems?)(?: (?:were|was))?(?: (?:found|detected|identified))?)\.?)?",
     re.IGNORECASE)
 
 

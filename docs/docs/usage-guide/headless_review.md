@@ -43,7 +43,9 @@ A token with the `read_api` and `read_repository` scopes is enough; the second o
 Independently of the token, PR-Agent refuses every GitLab API request that could write. A repository's
 `.pr_agent.toml` cannot turn publishing on, and [push outputs](push_outputs.md) are off. It also cannot choose the
 backend of the model calls: the `[litellm]`, `[openai]`, `[openrouter]`, `[bedrock]`, `[aws]`, `[vertexai]` and
-`[model_routing]` sections of a repository are ignored.
+`[model_routing]` sections of a repository are ignored, except `litellm.turn_off_message_logging = true`. A repository
+still chooses the model with `config.model` and `config.fallback_models`, and a model name can select a provider that
+the host has credentials for.
 
 ## Limits
 
@@ -54,14 +56,15 @@ configuration file. A file loaded through `PR_AGENT_EXTRA_CONFIG_URL` is applied
 | --- | --- |
 | `total_timeout_sec` | Limit for the whole run. If the run is stuck in a request 30 seconds later, the process is ended. |
 | `explore_timeout_sec` | Limit for the exploration, instead of the webhook-sized `agentic_review.max_wall_clock_sec` and `max_wall_clock_sec_cap`. At most half of `total_timeout_sec`; `0` keeps those two keys. When it passes, the review goes on without the notes. |
-| `max_cost_usd` | No new model call starts once the run has cost this much; `0` means no limit. The exploration stops calling tools at half of it and writes its notes. |
+| `max_cost_usd` | No new model call starts once the run has cost this much; `0` means no limit. The exploration stops calling tools before its cost reaches half of it, as estimated from the last turn, and writes its notes. |
 
 The exploration also stops at `agentic_review.max_iterations` and `agentic_review.max_total_tokens` and their caps.
 
 The cost is LiteLLM's estimate, checked before each call. Calls that are already running can take the run over the
 limit, and if the last call does, its review is still returned. If the cost of a call is unknown while a limit is
-set, the next call is refused. A call that fails after an answer arrived is counted; one that times out, or whose
-stream breaks, has an unknown cost. A call that the exploration or total time limit cancels is not counted. For a
+set, the next call is refused. A call that fails after an answer arrived is counted; one that times out, breaks, or
+gets an answer that cannot be read has an unknown cost. One that the provider refuses (4xx, 429, 5xx, or a dropped
+connection) is not counted. A call that the exploration or total time limit cancels is not counted. For a
 gateway model that LiteLLM cannot price, map it in `litellm.base_models` in the host's configuration. With a limit set, the calls of a chunked review run one at a
 time. A run that ends over the limit has the `cost_limit_exceeded` warning.
 
@@ -81,7 +84,7 @@ version only adds fields, so ignore fields you do not know.
 | --- | --- | --- |
 | `internal` | 1 | Unexpected failure. |
 | `invalid_config` | 2 | An option or a limit is unusable. |
-| `fetch_failed` | 10 | The merge request could not be read, or GitLab has no complete diff for the commit. |
+| `fetch_failed` | 10 | The merge request or the extra configuration could not be read, or GitLab has no complete diff for the commit. |
 | `model_failed` | 11 | Every configured model failed. |
 | `timeout` | 12 | `total_timeout_sec` passed. |
 | `over_budget` | 13 | `max_cost_usd` does not allow the next model call. |
@@ -92,7 +95,8 @@ Errors name exception classes and never quote their messages, which can hold URL
 them. A missing file means that the arguments could not be parsed (exit code 2) or that the process was killed, for
 example for using too much memory.
 
-A failed exploration does not fail the review: it adds the `exploration_failed` warning, and `exploration.outcome`
+A failed exploration does not by itself fail the review, except that under `max_cost_usd` a model call of unknown
+cost ends the run with `over_budget`. It adds the `exploration_failed` warning, and `exploration.outcome`
 names the stage. `resources` reports peak memory. The value
 for child processes is that of the largest one, normally the codegraph indexer.
 

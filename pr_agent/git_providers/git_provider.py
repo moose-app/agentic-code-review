@@ -643,11 +643,13 @@ class GitProvider(ABC):
         clean_url, env = git_credential_env(clone_url, base_env)
         deadline = time.monotonic() + timeout_sec
 
+        from pr_agent.algo.agentic.sandbox import run_tracked  # that package imports the providers
+
         def git(*args, check=True):
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise subprocess.TimeoutExpired(["git", *args[:1]], timeout_sec)
-            return subprocess.run(
+            return run_tracked(
                 ["git", *args], cwd=dest_folder if args[0] != "clone" else None, env=env, check=check,
                 stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=remaining,
             )

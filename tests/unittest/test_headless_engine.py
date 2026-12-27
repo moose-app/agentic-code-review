@@ -5,6 +5,7 @@ import json
 
 import gitlab
 import jsonschema
+import litellm
 import openai
 import pytest
 from litellm import ModelResponse
@@ -16,6 +17,7 @@ from pr_agent.headless import output, runner
 
 URL = "https://gitlab.example.com/group/repo/-/merge_requests/7"
 HEAD, BASE = "a" * 40, "c" * 40
+STREAMING_MODEL = "openai/qwq-plus"
 _Gitlab = gitlab.Gitlab  # the fixture replaces the module attribute
 FILES = [f"m{i}.py" for i in range(3)]
 REVIEW = """review:
@@ -155,7 +157,7 @@ def _big():
 
 
 def _provider_error():
-    return openai.APIError("boom", request=None, body=None)
+    return litellm.BadRequestError(message="boom", model="gpt-4o-mini", llm_provider="openai")
 
 
 def test_a_review_through_the_real_engine(review):
@@ -234,6 +236,42 @@ def test_a_refused_request_is_not_billed(review):
     assert (code, document["usage"]["ai_calls"]) == (0, len(calls) - 1)
 
 
+def test_a_failure_that_may_follow_billing_has_an_unknown_cost(review):
+    def answer(number, kwargs):  # what LiteLLM raises for a 200 that it cannot parse
+        raise litellm.InternalServerError(message="bad body", model="gpt-4o-mini", llm_provider="openai")
+
+    code, document, calls = review(answer, settings=LIMIT)
+    assert (code, document["error"]["type"], len(calls)) == (13, "over_budget", 1)
+
+
+def test_a_broken_stream_has_an_unknown_cost(review):
+    async def broken():
+        raise litellm.APIConnectionError(message="reset", model="gpt-4o-mini", llm_provider="openai")
+        yield
+
+    code, document, calls = review(lambda *_: broken(), settings={**LIMIT, "config.model": STREAMING_MODEL})
+    assert (code, document["error"]["type"], len(calls)) == (13, "over_budget", 1)
+
+
+def test_a_guardrail_block_is_counted_as_a_billed_call(review, monkeypatch):
+    for name in ("AWS_PROFILE", "AWS_SESSION_TOKEN"):
+        monkeypatch.delenv(name, raising=False)
+    for name, value in (("AWS_ACCESS_KEY_ID", "test"), ("AWS_SECRET_ACCESS_KEY", "test"),
+                        ("AWS_REGION_NAME", "us-east-1")):
+        monkeypatch.setenv(name, value)
+    bedrock = {"config.model": "bedrock/converse/anthropic.claude-3-haiku-20240307-v1:0",
+               "config.custom_model_max_tokens": 100000,
+               "bedrock.guardrail_identifier": "guardrail", "bedrock.guardrail_version": "1"}
+    original = dict(global_settings.get("bedrock"))
+    try:
+        code, document, calls = review(lambda *_: _completion("blocked", finish_reason="content_filter"),
+                                       settings=bedrock)
+    finally:
+        global_settings.set("bedrock", original, merge=False)
+    assert (code, document["status"], len(calls)) == (1, "error", 1)  # the block is not retried
+    assert document["usage"]["ai_calls"] == 1
+
+
 # --- the reviewed repository -------------------------------------------------------------------
 
 def test_a_repository_cannot_reroute_the_model_calls(review):
@@ -264,3 +302,9 @@ def test_the_url_is_checked_against_the_gitlab_url_of_the_extra_config(review, m
 
     code, document, _ = review(url=URL.replace("gitlab.example.com", "gitlab.internal.example.com"))
     assert (code, document["status"]) == (0, "ok")
+
+
+def test_an_extra_config_that_cannot_be_loaded_stops_the_run(review, monkeypatch, tmp_path):
+    monkeypatch.setenv("PR_AGENT_EXTRA_CONFIG_URL", str(tmp_path / "missing.toml"))
+    code, document, calls = review()
+    assert (code, document["error"]["type"], calls) == (10, "fetch_failed", [])

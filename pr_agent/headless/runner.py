@@ -20,7 +20,13 @@ from pr_agent.algo.agentic.sandbox import kill_running_commands
 from pr_agent.algo.run_output import get_version
 from pr_agent.config_loader import get_settings
 from pr_agent.headless import errors, output
-from pr_agent.headless.state import HeadCommitMismatchError, HeadlessReviewError, HeadlessRun, headless_run
+from pr_agent.headless.state import (
+    ExtraConfigError,
+    HeadCommitMismatchError,
+    HeadlessReviewError,
+    HeadlessRun,
+    headless_run,
+)
 from pr_agent.log import get_logger
 
 DEFAULT_TOTAL_TIMEOUT_SEC = 1800
@@ -138,7 +144,8 @@ def _check_request(args) -> None:
     from pr_agent.git_providers import get_git_provider
     from pr_agent.git_providers.utils import apply_host_settings
 
-    apply_host_settings()  # the extra config may set gitlab.url
+    if not apply_host_settings():  # it may set gitlab.url, which the check below reads
+        raise ExtraConfigError("PR_AGENT_EXTRA_CONFIG_URL could not be loaded.")
     try:
         provider_class = get_git_provider()
     except ValueError as error:
@@ -280,6 +287,8 @@ class _Job:
                 _check_request(self.args)
             except InvalidConfigError as error:
                 return self.fail(errors.INVALID_CONFIG, error)
+            except ExtraConfigError as error:
+                return self.fail(errors.FETCH_FAILED, error)  # worth a retry
             self.run.explore_timeout_sec = limits.explore_timeout_sec
             self.run.max_cost_usd = limits.max_cost_usd
 
