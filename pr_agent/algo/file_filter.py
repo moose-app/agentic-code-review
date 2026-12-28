@@ -33,7 +33,7 @@ def filter_ignored_with_status(files, platform='github'):
     """Return the best-effort file list and whether all ignore rules were evaluated."""
     complete = platform in (
         'github', 'codecommit', 'local', 'plain_diff', 'mosaico', 'bitbucket',
-        'bitbucket_server', 'gitlab', 'azure', 'gitea', 'gerrit',
+        'bitbucket_server', 'gitlab', 'azure', 'gitea', 'gerrit', 'file_patch_info',
     )
     try:
         # load regex patterns, and translate glob patterns to regex
@@ -96,6 +96,9 @@ def filter_ignored_with_status(files, platform='github'):
             for r in compiled_patterns:
                 if platform in ('github', 'codecommit', 'local', 'plain_diff', 'mosaico'):
                     files = [f for f in files if (f.filename and not r.match(f.filename))]
+                elif platform == 'file_patch_info':
+                    # get_diff_files() output from any provider; Azure DevOps paths keep a leading slash.
+                    files = [f for f in files if f.filename and not r.match(f.filename.lstrip('/'))]
                 elif platform == 'bitbucket':
                     files_o = []
                     for f in files:
