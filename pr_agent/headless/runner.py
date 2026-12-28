@@ -58,7 +58,8 @@ class Outcome:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m pr_agent.headless", allow_abbrev=False,
-        description="Review one GitLab merge request without publishing anything, and write the result as JSON.")
+        description="Review one GitLab merge request or GitHub pull request without publishing anything, "
+                    "and write the result as JSON.")
     parser.add_argument("--pr_url", required=True, help="URL of the merge request")
     parser.add_argument("--json-output", required=True, help="File that receives the result or the error")
     parser.add_argument("--head-commit", default=None,
@@ -112,14 +113,14 @@ def _origin(url: str) -> tuple[str, str, int]:
     return parts.scheme, parts.hostname or "", parts.port or (443 if parts.scheme == "https" else 80)
 
 
-def _check_pr_url(pr_url: str, gitlab_url: str) -> None:
+def _check_pr_url(pr_url: str, web_url: str) -> None:
     """The exploration clones from the host in ``pr_url`` and sends the token there."""
     try:
-        same = _origin(pr_url) == _origin(gitlab_url)
+        same = _origin(pr_url) == _origin(web_url)
     except ValueError:  # userinfo or a malformed port
         same = False
     if not same:
-        raise InvalidConfigError("--pr_url must have the scheme, host and port of gitlab.url, and no user name.")
+        raise InvalidConfigError("--pr_url must have the provider URL's scheme, host and port, and no user name.")
 
 
 def _without_userinfo(url: str) -> str:
@@ -144,15 +145,15 @@ def _check_request(args) -> None:
     from pr_agent.git_providers import get_git_provider
     from pr_agent.git_providers.utils import apply_host_settings
 
-    if not apply_host_settings():  # it may set gitlab.url, which the check below reads
+    if not apply_host_settings():  # it may set the provider's URL, which the check below reads
         raise ExtraConfigError("PR_AGENT_EXTRA_CONFIG_URL could not be loaded.")
     try:
         provider_class = get_git_provider()
     except ValueError as error:
         raise InvalidConfigError("config.git_provider is unknown.") from error
     if not provider_class.supports_headless_review:
-        raise InvalidConfigError("config.git_provider does not support headless reviews; set it to gitlab.")
-    _check_pr_url(args.pr_url, str(get_settings().get("GITLAB.URL", None) or "https://gitlab.com"))
+        raise InvalidConfigError("config.git_provider does not support headless reviews; set it to gitlab or github.")
+    _check_pr_url(args.pr_url, provider_class.headless_web_url())
     # Anything else, such as "-i", would change what is reviewed.
     if not all(_is_override(argument) for argument in args.overrides):
         raise InvalidConfigError("Only --section.key=value overrides are accepted.")

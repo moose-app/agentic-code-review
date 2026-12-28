@@ -58,6 +58,7 @@ from ..algo.utils import (
     set_file_languages,
 )
 from ..config_loader import get_settings
+from ..headless.state import HeadCommitMismatchError, current_headless_run
 from ..log import get_logger
 from ..servers.utils import RateLimitExceeded
 from .git_provider import (
@@ -75,6 +76,7 @@ from .git_provider import (
     get_config_branch,
     redact_credentials,
 )
+from .github_read_only import block_github_writes
 
 # Blob reads per GraphQL request when `_get_diff_files` warms the revision-content cache.
 _GRAPHQL_BLOB_BATCH = 25
@@ -168,7 +170,18 @@ class GithubProvider(GitProvider):
                                target_branch=policy_value(pr, "base", "ref"),
                                labels=self.get_pr_labels() if "labels" in required_fields else ())
 
+    supports_headless_review = True
+    _pinned_head_sha = ""  # the commit a headless review is of
+
+    @classmethod
+    def headless_web_url(cls) -> str:
+        base_url = get_settings().get("GITHUB.BASE_URL", "https://api.github.com").rstrip("/")
+        return cls._html_base_url(base_url)
+
     def __init__(self, pr_url: str | None = None):
+        headless = current_headless_run()
+        if headless is not None:
+            block_github_writes()
         self.repo_obj = None
         try:
             self.installation_id = context.get("installation_id", None)
@@ -201,6 +214,9 @@ class GithubProvider(GitProvider):
             self._pr_revision_loaded = self._pr_revision(self.pr)
             # pr_url for github actions can be as api.github.com, so we need to get the url from the pr object
             self.pr_url = self.get_pr_url()
+            if headless is not None:
+                self._pinned_head_sha = headless.head_commit or self.pr.head.sha
+                self._check_pinned_head(self.pr)
         elif resource == 'issues':
             self.issue_main = self._get_issue_handle(pr_url)
         else:
@@ -689,7 +705,11 @@ class GithubProvider(GitProvider):
             reraise=True,
         ):
             try:
-                return self._get_diff_files()
+                diff_files = self._get_diff_files()
+                if self._pinned_head_sha:
+                    # The file list is of the head at the time it was read: a push meanwhile must not slip in.
+                    self._check_pinned_head(self._get_pr())
+                return diff_files
             except RateLimitExceeded:
                 # Keep unrelated exceptions (including Tenacity's TryAgain) outside the retry controller.
                 with attempt:
@@ -976,7 +996,15 @@ class GithubProvider(GitProvider):
     def get_latest_commit_url(self) -> str:
         return self.last_commit_id.html_url
 
+    def _check_pinned_head(self, pr) -> None:
+        # GitHub lists a pull request's files at its current head only, so an earlier commit cannot be reviewed.
+        head_sha = pr.head.sha
+        if head_sha != self._pinned_head_sha:
+            raise HeadCommitMismatchError(f"The pull request's head is {head_sha}, not {self._pinned_head_sha}.")
+
     def get_pr_head_sha(self) -> str:
+        if self._pinned_head_sha:
+            return self._pinned_head_sha
         head = getattr(self.pr, "head", None)
         head_sha = getattr(head, "sha", None)
         return head_sha if isinstance(head_sha, str) else ""
