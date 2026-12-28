@@ -18,6 +18,7 @@ docs/node_modules/
 docs/build/
 docs/.docusaurus/
 docs/site/
+.codegraph/
 .qodo
 poetry.lock
 .log
