@@ -340,6 +340,10 @@ class GitLabProvider(GitProvider):
                                target_branch=self.mr.target_branch,
                                labels=self.get_pr_labels() if "labels" in required_fields else ())
 
+    @classmethod
+    def headless_web_url(cls) -> str:
+        return str(get_settings().get("GITLAB.URL", None) or "https://gitlab.com")
+
     def __init__(self, merge_request_url: str | None = None, incremental: bool | None = False):
         gitlab_url = get_settings().get("GITLAB.URL", None)
         if not gitlab_url:

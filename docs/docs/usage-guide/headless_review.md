@@ -3,7 +3,7 @@ title: "Headless review"
 sidebar_position: 13
 ---
 
-`python -m pr_agent.headless` reviews one GitLab merge request, writes one JSON document and exits. It starts no
+`python -m pr_agent.headless` reviews one GitLab merge request (or [GitHub pull request](#github)), writes one JSON document and exits. It starts no
 webhook server and publishes nothing: the system that starts it decides what to do with the result. The review itself
 is the same as [`/review`](../commands/review.md), including
 [agentic exploration](../core-abilities/agentic_review.md).
@@ -21,13 +21,15 @@ python -m pr_agent.headless \
 
 | Option | Meaning |
 | --- | --- |
-| `--pr_url` | The merge request. Required. Its scheme, host and port must be those of `gitlab.url`, with no user name. |
+| `--pr_url` | The merge or pull request. Required. Its scheme, host and port must be those of the provider's web URL (`gitlab.url`, or the one `github.base_url` belongs to), with no user name. |
 | `--json-output` | File that receives the result, or the error. Its directory must be writable. Required. |
 | `--head-commit` | Commit to review. Default: `headless_review.head_commit`, else the merge request's head when the run starts. |
 | `--traceparent`, `--tracestate` | The caller's W3C trace context. Default: the `TRACEPARENT` and `TRACESTATE` environment variables. |
 | after `--` | `--section.key=value` overrides, with the same host-only restrictions as other commands. |
 
 ## The reviewed commit
+
+This section is about GitLab; [GitHub](#github) reviews the current head only.
 
 With `--head-commit`, the diff, file contents, commit messages and clone all come from that commit, even when newer
 commits are pushed before or during the review. The commit must have been the head of the merge request at some point:
@@ -46,6 +48,19 @@ backend of the model calls: the `[litellm]`, `[openai]`, `[openrouter]`, `[bedro
 `[model_routing]` sections of a repository are ignored, except `litellm.turn_off_message_logging = true`. A repository
 still chooses the model with `config.model` and `config.fallback_models`, and a model name can select a provider that
 the host has credentials for.
+
+## GitHub
+
+```bash
+export CONFIG__GIT_PROVIDER=github GITHUB__DEPLOYMENT_TYPE=user GITHUB__USER_TOKEN=<token>
+# Enterprise Server: GITHUB__BASE_URL=https://host/api/v3
+python -m pr_agent.headless --pr_url=https://github.com/owner/repo/pull/7 --head-commit=<sha> --json-output=out.json
+```
+
+A token with **Contents** and **Pull requests** read-only is enough. Independently of the token, every request that
+could write is refused. GitHub lists a pull request's files at its current head only, so the run fails with
+`commit_mismatch` when the head is not the requested commit at the start, or moves before the files are listed. A
+later push is not detected: before posting, compare `reviewed_commit` with the pull request's current head.
 
 ## Limits
 

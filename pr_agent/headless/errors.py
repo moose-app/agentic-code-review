@@ -34,7 +34,7 @@ _MESSAGES = {
 }
 
 _MODEL_PACKAGES = frozenset({"anthropic", "botocore", "httpcore", "httpx", "litellm", "openai"})
-_FETCH_PACKAGES = frozenset({"gitlab", "requests", "urllib3"})
+_FETCH_PACKAGES = frozenset({"github", "gitlab", "requests", "urllib3"})
 
 
 def _chain(error: BaseException | None) -> list[BaseException]:
@@ -73,7 +73,7 @@ def error_payload(error_type: str, error: BaseException | None = None) -> dict:
     """Describe a failure without quoting it: exception messages can carry URLs, credentials or prompt content."""
     chain = _chain(error)
     message = next((str(item) for item in chain if isinstance(item, HeadlessReviewError)), "")
-    status = next((code for item in chain for name in ("response_code", "status_code")
+    status = next((code for item in chain for name in ("response_code", "status_code", "status")
                    if type(code := getattr(item, name, None)) is int), None)
     return {
         "type": error_type,
