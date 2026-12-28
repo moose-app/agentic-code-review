@@ -200,7 +200,7 @@ See [Headless review](../usage-guide/headless_review.md).
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `head_commit` | "" | full SHA to review even if the merge request moves on; empty = its current head; --head-commit overrides it |
+| `head_commit` | "" | full SHA to review (GitLab: even if the merge request moves on; GitHub: must be the current head); empty = its current head; --head-commit overrides it |
 | `total_timeout_sec` | 1800 | whole run, in seconds; past it the run ends with a "timeout" error |
 | `explore_timeout_sec` | 600 | replaces agentic_review.max_wall_clock_sec and its cap; at most half of total_timeout_sec; 0 keeps those two |
 | `max_cost_usd` | 0 | no new model call starts once the run has cost this much, or when a call's cost is unknown; 0 = no limit |

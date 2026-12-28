@@ -604,7 +604,11 @@ class GithubProvider(GitProvider):
                 if original_marker is None:
                     original_marker = self._file_collection_marker(self.pr)
                 git_files = list(self.pr.get_files())  # 'list' to handle pagination
-                fresh_marker = self._file_collection_marker(self._get_pr())
+                fresh_pr = self._get_pr()
+                fresh_marker = self._file_collection_marker(fresh_pr)
+                if self._pinned_head_sha:
+                    # A push since the run started: the list may be of the new head.
+                    self._check_pinned_head(fresh_pr)
                 if fresh_marker != original_marker:
                     raise IncompletePullRequestFilesError(
                         "GitHub pull-request revision changed while collecting files"
@@ -705,11 +709,7 @@ class GithubProvider(GitProvider):
             reraise=True,
         ):
             try:
-                diff_files = self._get_diff_files()
-                if self._pinned_head_sha:
-                    # The file list is of the head at the time it was read: a push meanwhile must not slip in.
-                    self._check_pinned_head(self._get_pr())
-                return diff_files
+                return self._get_diff_files()
             except RateLimitExceeded:
                 # Keep unrelated exceptions (including Tenacity's TryAgain) outside the retry controller.
                 with attempt:

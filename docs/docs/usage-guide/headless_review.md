@@ -29,6 +29,8 @@ python -m pr_agent.headless \
 
 ## The reviewed commit
 
+This section is about GitLab; [GitHub](#github) reviews the current head only.
+
 With `--head-commit`, the diff, file contents, commit messages and clone all come from that commit, even when newer
 commits are pushed before or during the review. The commit must have been the head of the merge request at some point:
 GitLab keeps one diff version per push, and PR-Agent reviews that version. A commit from the middle of a push is

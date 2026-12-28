@@ -1,5 +1,6 @@
 """Headless reviews on GitHub: no write reaches the server, and only the pinned commit is reviewed."""
 
+import contextlib
 from types import SimpleNamespace
 
 import pytest
@@ -9,6 +10,7 @@ from github.Requester import Requester
 from pr_agent.config_loader import get_settings
 from pr_agent.git_providers.github_provider import GithubProvider
 from pr_agent.git_providers.github_read_only import block_github_writes
+from pr_agent.headless.errors import COMMIT_MISMATCH, FETCH_FAILED, error_payload
 from pr_agent.headless.runner import InvalidConfigError, _check_pr_url
 from pr_agent.headless.state import HeadCommitMismatchError, HeadlessRun, headless_run
 
@@ -89,3 +91,69 @@ def test_the_url_must_be_of_the_configured_github(api_url, web_url):
             _check_pr_url("https://elsewhere.example.com/owner/repo/pull/1", web_url)
     finally:
         get_settings().set("GITHUB.BASE_URL", original)
+
+
+def _pr(head, files=()):
+    return SimpleNamespace(head=SimpleNamespace(sha=head), base=SimpleNamespace(sha="c" * 40, ref="main"),
+                           changed_files=len(files), get_files=lambda: list(files),
+                           html_url="https://github.com/owner/repo/pull/1")
+
+
+@pytest.fixture
+def load(monkeypatch):
+    """A provider built by __init__ in a headless run, whose pull request has the given head."""
+    state = {"pr": _pr(PINNED)}
+    monkeypatch.setattr(GithubProvider, "_get_github_client", lambda self: None)
+    monkeypatch.setattr(GithubProvider, "_get_pr", lambda self: state["pr"])
+    monkeypatch.setattr(GithubProvider, "_read_pr_commits", lambda self, pr: ([], None))
+    tokens = []
+
+    def build(requested=""):
+        tokens.append(headless_run.set(HeadlessRun(head_commit=requested)))
+        return GithubProvider("https://github.com/owner/repo/pull/1"), state
+
+    yield build
+    for token in reversed(tokens):
+        headless_run.reset(token)
+
+
+def test_loading_pins_the_requested_commit_or_the_head(load):
+    assert load()[0].get_pr_head_sha() == PINNED
+    assert load(PINNED)[0].get_pr_head_sha() == PINNED
+    with pytest.raises(HeadCommitMismatchError):
+        load(LATER)
+
+
+def test_a_push_before_the_files_are_listed_is_a_commit_mismatch(load):
+    provider, state = load()
+    state["pr"] = _pr(LATER)
+    with pytest.raises(HeadCommitMismatchError):
+        provider.get_files()
+    assert provider.git_files is None
+
+
+def test_collected_diff_files_are_returned_without_reading_the_head_again(load):
+    provider, state = load()
+    provider.diff_files = ["collected"]
+    state["pr"] = None  # any further read would fail
+    assert provider.get_diff_files() == ["collected"]
+
+
+def test_a_failed_read_reports_githubs_status():
+    payload = error_payload(FETCH_FAILED, GithubException(502, {"message": "secret"}, None))
+    assert payload["http_status"] == 502
+    assert error_payload(COMMIT_MISMATCH)["http_status"] is None
+
+
+@pytest.mark.parametrize("query,passes", [
+    ('query { repository(owner: "o", name: "subscription-service") { id } }', True),
+    ('query { search(query: """a \\""" mutation""", type: ISSUE) { issueCount } }', True),
+    ('query { viewer { login } } # mutation', True),
+    ('query { a(x: "#") { id } } mutation { b }', False),
+    ('query { a(x: "\\\\") { id } } mutation { b } query { c(y: "") { id } }', False),
+    ('query Q { id } # "\n mutation { b } # "', False),
+])
+def test_only_an_operation_named_outside_strings_counts(sent, headless, query, passes):
+    with contextlib.suppress(GithubException):
+        _requester().requestJsonAndCheck("POST", "/graphql", input={"query": query})
+    assert bool(sent) is passes

@@ -11,6 +11,8 @@ from pr_agent.log import get_logger
 
 _READ_VERBS = frozenset({"get", "head"})
 _GRAPHQL_KEYWORD = re.compile(r"\b(mutation|subscription)\b", re.IGNORECASE)
+# Strings and comments, matched in one pass as GraphQL reads them: what they say is no operation.
+_GRAPHQL_TEXT = re.compile(r'''"""(?:\\"""|[\s\S])*?"""|"(?:\\.|[^"\\\n\r])*"|#[^\n\r]*''')
 # Every PyGithub request, REST or GraphQL, goes out through this method.
 _SEND = "_Requester__requestRaw"
 
@@ -23,7 +25,8 @@ def _is_graphql_query(url, body) -> bool:
         query = json.loads(body).get("query")
     except (TypeError, ValueError, AttributeError):
         return False
-    return isinstance(query, str) and query.lstrip().startswith(("query", "{")) and not _GRAPHQL_KEYWORD.search(query)
+    return (isinstance(query, str) and query.lstrip().startswith(("query", "{"))
+            and not _GRAPHQL_KEYWORD.search(_GRAPHQL_TEXT.sub(" ", query)))
 
 
 def block_github_writes() -> None:
