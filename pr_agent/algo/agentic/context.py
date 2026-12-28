@@ -44,7 +44,7 @@ def is_enabled() -> bool:
 def _analyzable_files(diff_files):
     files = filter_bad_extensions(diff_files) if diff_files else []
     try:
-        return filter_ignored(files, get_settings().get("config.git_provider", "github")) or []
+        return filter_ignored(files, "file_patch_info") or []
     except Exception:
         get_logger().warning("agentic_review: ignore filter failed, using unfiltered files", exc_info=True)
         return files

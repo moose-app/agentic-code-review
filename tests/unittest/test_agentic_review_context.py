@@ -36,6 +36,22 @@ async def test_disabled_returns_empty():
     assert await build_agent_context(REVIEWER, [_file("a.py", "x = 1\n")]) == ""
 
 
+@pytest.mark.parametrize("provider", [
+    "github", "gitlab", "bitbucket", "bitbucket_server", "azure", "codecommit", "gitea", "gerrit", "local",
+    "plain-diff", "mosaico_diff",
+])
+async def test_ignore_rules_apply_for_every_provider(agentic_on, monkeypatch, provider):
+    monkeypatch.setitem(agentic_on.config, "git_provider", provider)
+    monkeypatch.setitem(agentic_on.ignore, "glob", ["vendor/**"])
+    root = "/" if provider == "azure" else ""  # Azure DevOps paths start with a slash
+    files = [_file(f"{root}vendor/lib.py", "ignored = 1\n"), _file(f"{root}src/app.py", "kept = 1\n")]
+
+    text = await build_agent_context(REVIEWER, files)
+
+    assert "kept = 1" in text
+    assert "ignored = 1" not in text
+
+
 async def test_renders_line_numbered_head_content(agentic_on):
     text = await build_agent_context(REVIEWER, [_file("a.py", "x = 1\ny = 2\n")])
     assert "File: a.py" in text
