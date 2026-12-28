@@ -60,11 +60,12 @@ def _parser() -> argparse.ArgumentParser:
         prog="python -m pr_agent.headless", allow_abbrev=False,
         description="Review one GitLab merge request or GitHub pull request without publishing anything, "
                     "and write the result as JSON.")
-    parser.add_argument("--pr_url", required=True, help="URL of the merge request")
+    parser.add_argument("--pr_url", required=True, help="URL of the GitLab merge request or GitHub pull request")
     parser.add_argument("--json-output", required=True, help="File that receives the result or the error")
     parser.add_argument("--head-commit", default=None,
-                        help="Full SHA to review, even if the merge request has moved on "
-                             "(default: headless_review.head_commit, else the current head)")
+                        help="Full SHA to review (default: headless_review.head_commit, else the current head). "
+                             "GitLab reviews it even if the merge request has moved on; "
+                             "on GitHub it must be the current head")
     parser.add_argument("--traceparent", default=os.environ.get("TRACEPARENT", ""),
                         help="W3C traceparent of the caller's span (default: the TRACEPARENT environment variable)")
     parser.add_argument("--tracestate", default=os.environ.get("TRACESTATE", ""),

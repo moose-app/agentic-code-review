@@ -59,7 +59,8 @@ python -m pr_agent.headless --pr_url=https://github.com/owner/repo/pull/7 --head
 
 A token with **Contents** and **Pull requests** read-only is enough. Independently of the token, every request that
 could write is refused. GitHub lists a pull request's files at its current head only, so the run fails with
-`commit_mismatch` when the head is not the requested commit, also after a push during the run.
+`commit_mismatch` when the head is not the requested commit at the start, or moves before the files are listed. A
+later push is not detected: before posting, compare `reviewed_commit` with the pull request's current head.
 
 ## Limits
 

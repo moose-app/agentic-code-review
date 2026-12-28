@@ -19,8 +19,8 @@ LATER = "b" * 40
 
 
 @pytest.fixture
-def sent(monkeypatch):
-    """Requests PyGithub would have put on the wire."""
+def wire(monkeypatch):
+    """Requests PyGithub would have put on the wire, with no write block installed."""
     calls = []
 
     def send(self, cnx, verb, url, headers, input, *args, **kwargs):
@@ -28,8 +28,13 @@ def sent(monkeypatch):
         return 200, {}, "{}"
 
     monkeypatch.setattr(Requester, "_Requester__requestRaw", send)
-    block_github_writes()
     return calls
+
+
+@pytest.fixture
+def sent(wire):
+    block_github_writes()
+    return wire
 
 
 @pytest.fixture
@@ -122,6 +127,14 @@ def test_loading_pins_the_requested_commit_or_the_head(load):
     assert load(PINNED)[0].get_pr_head_sha() == PINNED
     with pytest.raises(HeadCommitMismatchError):
         load(LATER)
+
+
+def test_building_the_provider_in_a_headless_run_blocks_writes(wire, load):
+    load()
+    with pytest.raises(GithubException) as refused:
+        _requester().requestJsonAndCheck("POST", "/repos/owner/repo/issues/1/comments", input={"body": "x"})
+    assert refused.value.status == 403
+    assert wire == []
 
 
 def test_a_push_before_the_files_are_listed_is_a_commit_mismatch(load):

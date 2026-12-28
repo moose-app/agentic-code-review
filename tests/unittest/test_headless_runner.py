@@ -210,9 +210,10 @@ def test_unusable_arguments_are_refused_before_anything_runs(execute, arguments)
 
 
 def test_a_provider_without_headless_support_is_refused(execute):
-    global_settings.set("config.git_provider", "github")
+    global_settings.set("config.git_provider", "bitbucket")
     code, document = execute(_engine())
     assert (code, document["error"]["type"]) == (2, "invalid_config")
+    assert "does not support headless reviews" in document["error"]["message"]
 
 
 def test_an_unwritable_output_path_is_a_usage_error(tmp_path):
