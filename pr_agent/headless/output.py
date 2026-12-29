@@ -10,7 +10,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = "1.0"
+SCHEMA_VERSION = "1.1"
 SCHEMA_PATH = Path(__file__).with_name("review_output.schema.json")
 
 STATUS_OK = "ok"

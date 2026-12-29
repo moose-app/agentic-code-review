@@ -70,7 +70,8 @@ def engine_request(question: Question, overrides: list[str]) -> list[str]:
     lines = question.lines
     # Last, so that they win over the overrides, the environment and the repository's settings.
     # Without a comment id, neither command reads a thread's earlier comments.
-    forced = ["--config.publish_output=false", "--comment_id="]
+    forced = ["--config.publish_output=false", "--comment_id=",
+              "--pr_questions.use_conversation_history=false"]  # or /ask_line logs an error without a comment id
     if lines:
         forced += [
             "--ask_diff_hunk=", "--start_side=",
@@ -80,10 +81,11 @@ def engine_request(question: Question, overrides: list[str]) -> list[str]:
     return ["ask_line" if lines else "ask", encode_user_text_arg(question.text), *overrides, *forced]
 
 
-def answer_document(git_provider, answer: str, files_not_reviewed=()) -> dict:
+def answer_document(git_provider, answer: str, files_not_reviewed=(), *, lines_only: bool = False) -> dict:
     """What an ask command hands the runner, from the provider that built its prompt."""
-    unreadable = [file.filename for file in git_provider.get_diff_files()
-                  if getattr(file, "content_fetch_failed", False)]
+    # A line question reads its own file only, and is answered only when that file was read.
+    unreadable = [] if lines_only else [file.filename for file in git_provider.get_diff_files()
+                                        if getattr(file, "content_fetch_failed", False)]
     return {
         "answer": answer,
         "head_sha": git_provider.get_pr_head_sha(),

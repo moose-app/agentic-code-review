@@ -48,7 +48,10 @@ say, nothing is published, and neither earlier comments, linked tickets nor CI a
 
 The output has `command: "ask"` and `answer`, and `review` is null. A review's output has neither key. The answer is the
 model's text, unsanitized: neutralise it before posting. `coverage.files_not_reviewed` lists the files that did not fit
-the prompt or could not be read; a question about lines looks at their file only. Ask uses `config.model_weak` when set.
+the prompt or could not be read. A question about lines looks at their file only, so its list is empty; if that file
+cannot be read, the run fails with `fetch_failed`. It is skipped with `lines_not_in_diff` when the lines are not in the
+diff that PR-Agent reads, which leaves out files removed by the ignore rules or the file extension filter. Ask uses
+`config.model_weak` when set.
 
 ## The reviewed commit
 
@@ -110,11 +113,11 @@ time. A run that ends over the limit has the `cost_limit_exceeded` warning.
 
 The document follows the JSON Schema `review_output.schema.json`,
 which ships in the `pr_agent/headless` package. Every key is always present. `schema_version` is `major.minor`: a minor
-version only adds fields, so ignore fields you do not know.
+version only adds fields and values, so ignore fields you do not know. 1.1 adds `--command ask`.
 
 | `status` | Exit code | Content |
 | --- | --- | --- |
-| `ok` | 0 | `review` holds the result, with the findings in `review.key_issues_to_review`. With the `partial_review` warning, some chunks of a large diff failed or were refused: see `coverage.failed_chunks`. |
+| `ok` | 0 | `review` holds the result, with the findings in `review.key_issues_to_review`; for `--command ask`, `answer` holds it. With the `partial_review` warning, some chunks of a large diff failed or were refused: see `coverage.failed_chunks`. |
 | `skipped` | 0 | `skip_reason` is `policy` (the repository's ignore rules), `nothing_to_review`, or, for a question about lines, `lines_not_in_diff`. |
 | `error` | see below | `error` holds `type`, `exit_code`, `message`, `causes` and `http_status`. |
 

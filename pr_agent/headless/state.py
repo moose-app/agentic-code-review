@@ -21,6 +21,10 @@ class HeadCommitMismatchError(HeadlessReviewError):
     """The commit that was asked for is not the commit that can be, or was, reviewed."""
 
 
+class UnreadableFileError(HeadlessReviewError):
+    """The file a line question is about could not be read."""
+
+
 class ExtraConfigError(HeadlessReviewError):
     """The host's extra configuration could not be loaded."""
 

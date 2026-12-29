@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Headless output",
-  "description": "Written by python -m pr_agent.headless. A minor version only adds fields; a major version may change or remove them.",
+  "description": "Written by python -m pr_agent.headless. A minor version only adds fields and values; a major version may change or remove them.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -9,7 +9,7 @@
     "coverage", "exploration", "usage", "cost", "duration_sec", "resources", "warnings", "skip_reason", "error"
   ],
   "properties": {
-    "schema_version": {"const": "1.0"},
+    "schema_version": {"const": "1.1"},
     "status": {"enum": ["ok", "skipped", "error"]},
     "pr_url": {"type": "string"},
     "requested_commit": {"$ref": "#/$defs/commit"},

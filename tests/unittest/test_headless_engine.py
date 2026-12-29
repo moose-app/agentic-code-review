@@ -12,11 +12,12 @@ import pytest
 from litellm import ModelResponse
 
 from pr_agent.algo.ai_handlers import litellm_ai_handler
-from pr_agent.commands import pr_questions
+from pr_agent.commands import pr_line_questions, pr_questions
 from pr_agent.config_loader import get_settings, global_settings
 from pr_agent.git_providers import gitlab_provider
 from pr_agent.headless import output, runner
 from pr_agent.headless.ask import answer_document
+from pr_agent.log import get_logger
 
 URL = "https://gitlab.example.com/group/repo/-/merge_requests/7"
 HEAD, BASE = "a" * 40, "c" * 40
@@ -63,6 +64,7 @@ class FakeGitLab:
         self.files, self.lines, self.repo_settings = files, lines, repo_settings
         self.writes = []
         self.version = {}
+        self.heads = [HEAD]  # of the diff versions, newest first; version 1 is the oldest
 
     def client(self, url=None, **kwargs):
         client = _Gitlab(url or kwargs.get("url"), private_token="test-token")
@@ -104,7 +106,7 @@ class FakeGitLab:
 
     def list(self, path, *args, **kwargs):
         if str(path).endswith("/versions"):
-            return [{"id": 1, "head_commit_sha": HEAD}]
+            return [{"id": len(self.heads) - i, "head_commit_sha": head} for i, head in enumerate(self.heads)]
         return []
 
 
@@ -354,6 +356,7 @@ def test_a_question_is_answered(review):
     code, document, calls = review(_answer, question={"question": "Why 31337?"})
     assert (code, document["status"], document["command"], document["answer"]) == (0, "ok", "ask", ANSWER)
     assert (document["review"], document["reviewed_commit"], len(calls)) == (None, HEAD, 1)
+    assert document["schema_version"] == "1.1"
     assert document["coverage"] == {"total_chunks": 1, "failed_chunks": 0, "files_not_reviewed": [],
                                     "files_partially_reviewed": []}
     assert "Why 31337?" in _prompt(calls[0]) and "+value_0 = 0 * 31337" in _prompt(calls[0])
@@ -445,6 +448,7 @@ def test_a_model_failure_on_a_question(review, lines):
     code, document, _ = review(fail, question={"question": "What?", "lines": lines})
     assert (code, document["error"]["type"]) == (11, "model_failed")
     assert (document["command"], document["answer"]) == ("ask", None)
+    assert "review" not in document["error"]["message"]
 
 
 @pytest.mark.parametrize("content", [
@@ -475,6 +479,63 @@ def test_the_input_file_goes_with_ask_only(review, argv):
 def test_an_unreadable_file_counts_as_not_reviewed():
     files = [SimpleNamespace(filename="a.py", content_fetch_failed=True), SimpleNamespace(filename="b.py")]
     provider = SimpleNamespace(get_diff_files=lambda: files, get_pr_head_sha=lambda: HEAD)
+    assert answer_document(provider, "x", lines_only=True)["coverage"]["files_not_reviewed"] == []
     coverage = answer_document(provider, "x", ["b.py", "a.py"])["coverage"]
     assert coverage["files_not_reviewed"] == ["b.py", "a.py"]
     assert answer_document(provider, "x")["coverage"]["files_not_reviewed"] == ["a.py"]
+
+
+VERBATIM = "/approve is a command here.\n<!-- marker -->"
+
+
+@pytest.mark.parametrize("lines", [None, _on(start=1, end=1)])
+def test_the_answer_is_not_sanitized(review, lines):
+    _, document, _ = review(lambda *_: _completion(VERBATIM), question={"question": "What?", "lines": lines})
+    assert document["answer"] == VERBATIM
+
+
+class UnreadableGitLab(FakeGitLab):
+    """Gives no patch for the ``unreadable`` files, whose contents then fail to read."""
+
+    def __init__(self, unreadable, **kwargs):
+        super().__init__(**kwargs)
+        self.unreadable = unreadable
+
+    def _diffs(self):
+        return [{**diff, "diff": ""} if diff["new_path"] in self.unreadable else diff for diff in super()._diffs()]
+
+
+def test_a_line_question_on_an_unreadable_file_fails(review):
+    code, document, calls = review(_answer, UnreadableGitLab(["m0.py"]),
+                                   question={"question": "What?", "lines": _on(start=1, end=1)})
+    assert (code, document["status"], document["error"]["type"], calls) == (10, "error", "fetch_failed", [])
+
+
+def test_a_line_question_covers_its_own_file_only(review, monkeypatch):
+    errors = []
+    monkeypatch.setattr(get_logger(), "error", lambda message, *args, **kwargs: errors.append(message))
+    code, document, _ = review(_answer, UnreadableGitLab(["m1.py"], files=FILES),
+                               question={"question": "What?", "lines": _on(start=1, end=1)})
+    assert (code, document["coverage"]["files_not_reviewed"], errors) == (0, [], [])
+
+
+def test_a_question_about_an_earlier_commit(review):
+    server = FakeGitLab()
+    server.heads = ["b" * 40, HEAD]
+    code, document, _ = review(_answer, server, question={"question": "What?"}, argv=["--head-commit", HEAD])
+    assert (code, document["requested_commit"], document["reviewed_commit"]) == (0, HEAD, HEAD)
+
+
+@pytest.mark.parametrize("lines", [None, _on(start=1, end=1)])
+def test_a_question_about_an_unknown_commit(review, lines):
+    code, document, calls = review(_answer, question={"question": "What?", "lines": lines},
+                                   argv=["--head-commit", "d" * 40])
+    assert (code, document["error"]["type"], document["answer"], calls) == (14, "commit_mismatch", None, [])
+
+
+def test_a_line_answer_says_when_repository_context_did_not_fit(review, monkeypatch):
+    monkeypatch.setattr(pr_line_questions, "build_repo_context", lambda provider: "context " * 20_000)
+    _, document, calls = review(_answer, question={"question": "What?", "lines": _on(start=1, end=1)},
+                                settings={"config.max_model_tokens": 8000})
+    assert document["answer"] == f"{ANSWER}\n\n> {pr_questions.REPO_CONTEXT_OMITTED_NOTE}"
+    assert "context context" not in _prompt(calls[0])

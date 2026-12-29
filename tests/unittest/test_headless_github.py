@@ -1,15 +1,20 @@
 """Headless reviews on GitHub: no write reaches the server, and only the pinned commit is reviewed."""
 
 import contextlib
+import json
 from types import SimpleNamespace
 
 import pytest
 from github import Auth, Github, GithubException
 from github.Requester import Requester
+from litellm import ModelResponse
 
-from pr_agent.config_loader import get_settings
+from pr_agent.algo.ai_handlers import litellm_ai_handler
+from pr_agent.algo.types import EDIT_TYPE, FilePatchInfo
+from pr_agent.config_loader import get_settings, global_settings
 from pr_agent.git_providers.github_provider import GithubProvider
 from pr_agent.git_providers.github_read_only import block_github_writes
+from pr_agent.headless import runner
 from pr_agent.headless.errors import COMMIT_MISMATCH, FETCH_FAILED, error_payload
 from pr_agent.headless.runner import InvalidConfigError, _check_pr_url
 from pr_agent.headless.state import HeadCommitMismatchError, HeadlessRun, headless_run
@@ -170,3 +175,44 @@ def test_only_an_operation_named_outside_strings_counts(sent, headless, query, p
     with contextlib.suppress(GithubException):
         _requester().requestJsonAndCheck("POST", "/graphql", input={"query": query})
     assert bool(sent) is passes
+
+
+@pytest.mark.parametrize("requested,code", [(PINNED, 0), (LATER, 14)])
+def test_a_question_on_github(load, monkeypatch, tmp_path, requested, code):
+    """runner.main to the answer; the pull request's reads and the model call are faked."""
+    state = load()[1]
+    state["pr"].title, state["pr"].body = "T", "D"
+    patch = "@@ -0,0 +1,1 @@\n+value = 31337\n"
+    files = [FilePatchInfo("", "value = 31337\n", patch, "a.py", edit_type=EDIT_TYPE.ADDED)]
+    for name, value in {"get_diff_files": files, "get_languages": {"Python": 100}, "get_pr_branch": "feature",
+                        "get_commit_messages": "", "get_repo_settings": "", "get_pr_description_full": "D",
+                        "get_pr_file_content": ""}.items():
+        monkeypatch.setattr(GithubProvider, name, lambda self, *args, _value=value, **kwargs: _value)
+    prompts = []
+
+    async def acompletion(**kwargs):
+        prompts.append(kwargs["messages"][-1]["content"])
+        return ModelResponse(model="gpt-4o-mini",
+                             choices=[{"index": 0, "message": {"role": "assistant", "content": "Yes."}}])
+
+    monkeypatch.setattr(litellm_ai_handler, "acompletion", acompletion)
+    settings = {"config.git_provider": "github", "github.base_url": "https://api.github.com",
+                "config.model": "gpt-4o-mini", "config.fallback_models": [], "openai.key": "test-key"}
+    original = {key: global_settings.get(key) for key in settings}
+    for key, value in settings.items():
+        global_settings.set(key, value)
+    (tmp_path / "input.json").write_text(json.dumps({"question": "What?"}))
+    try:
+        exit_code = runner.main([
+            "--pr_url", "https://github.com/owner/repo/pull/1", "--command", "ask", "--head-commit", requested,
+            "--input-file", str(tmp_path / "input.json"), "--json-output", str(tmp_path / "out.json")])
+    finally:
+        for key, value in original.items():
+            global_settings.set(key, value)
+    document = json.loads((tmp_path / "out.json").read_text())
+    assert exit_code == code
+    if code:
+        assert (document["error"]["type"], prompts) == ("commit_mismatch", [])
+    else:
+        assert (document["answer"], document["reviewed_commit"]) == ("Yes.", PINNED)
+        assert "+value = 31337" in prompts[0]

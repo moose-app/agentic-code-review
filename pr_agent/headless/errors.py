@@ -1,6 +1,11 @@
 """Error types of a headless review and their exit codes. Both are part of the output contract."""
 
-from pr_agent.headless.state import BudgetExceededError, HeadCommitMismatchError, HeadlessReviewError
+from pr_agent.headless.state import (
+    BudgetExceededError,
+    HeadCommitMismatchError,
+    HeadlessReviewError,
+    UnreadableFileError,
+)
 
 INTERNAL = "internal"
 INVALID_CONFIG = "invalid_config"
@@ -23,14 +28,14 @@ EXIT_CODES = {
 }
 
 _MESSAGES = {
-    INTERNAL: "The review failed for an unexpected reason; see the logs.",
-    INVALID_CONFIG: "The headless review is not configured correctly.",
+    INTERNAL: "The run failed for an unexpected reason; see the logs.",
+    INVALID_CONFIG: "The headless run is not configured correctly.",
     FETCH_FAILED: "The merge request could not be read from the git provider.",
-    MODEL_FAILED: "No configured model produced a review.",
-    TIMEOUT: "The review did not finish within its total time limit.",
-    OVER_BUDGET: "The review stopped at its cost limit.",
-    COMMIT_MISMATCH: "The requested commit could not be reviewed.",
-    INTERRUPTED: "The review was stopped by a termination signal.",
+    MODEL_FAILED: "No configured model produced a result.",
+    TIMEOUT: "The run did not finish within its total time limit.",
+    OVER_BUDGET: "The run stopped at its cost limit.",
+    COMMIT_MISMATCH: "The requested commit could not be used.",
+    INTERRUPTED: "The run was stopped by a termination signal.",
 }
 
 _MODEL_PACKAGES = frozenset({"anthropic", "botocore", "httpcore", "httpx", "litellm", "openai"})
@@ -55,7 +60,7 @@ def classify_error(error: BaseException | None, *, provider_loaded: bool) -> str
         (BudgetExceededError, OVER_BUDGET),
         (HeadCommitMismatchError, COMMIT_MISMATCH),
         (AllModelsFailedError, MODEL_FAILED),
-        (IncompleteProviderPullRequestFilesError, FETCH_FAILED),
+        ((IncompleteProviderPullRequestFilesError, UnreadableFileError), FETCH_FAILED),
     ):
         if any(isinstance(item, kinds) for item in chain):
             return error_type
