@@ -32,7 +32,8 @@ python -m pr_agent.headless \
 ## Asking a question
 
 `--command ask` answers one question about the merge or pull request, as [`/ask`](../commands/ask.md) does: one model
-call over the diff, or over the selected lines.
+call over the diff, or over the selected lines. With [exploration](#exploring-for-a-question) on, it first reads the
+repository for what the question needs.
 
 ```bash
 printf '%s' '{"question": "Why is the retry limit 3?", "lines": {"path": "src/a.py", "start": 10, "end": 12, "side": "RIGHT"}}' > /work/input.json
@@ -52,6 +53,24 @@ the prompt or could not be read. A question about lines looks at their file only
 cannot be read, the run fails with `fetch_failed`. It is skipped with `lines_not_in_diff` when the lines are not in the
 diff that PR-Agent reads, which leaves out files removed by the ignore rules or the file extension filter. Ask uses
 `config.model_weak` when set.
+
+### Exploring for a question
+
+With `agentic_review.enabled` and `producer = "explore"`, as in the [Docker image](#docker-image), the
+[explorer](../core-abilities/agentic_review.md#explore) clones the head and looks up what the question (and the selected
+lines) needs, and the answer call gets its cited notes. The same tools, containment, author and fork policy and limits
+apply as for a review. The `changed_files` producer is not used for questions.
+
+The policy judges the merge request's author, not who asks: the caller decides who may ask. An asker can steer the
+explorer to any file of the repository at that commit that its tools allow, and the answer can quote it, so let only
+people who may read the repository ask, and redact the answer before posting it.
+
+The exploration takes at most `explore_timeout_sec`, at most half of `total_timeout_sec`; the rest is left for the
+answer. `exploration.outcome` is `ok` when its notes reached the answer's prompt. Otherwise the question is answered
+from the diff: `skipped:<reason>`, including `skipped:no_notes` (it found or cited nothing) and `skipped:no_room` (the
+notes did not fit), or `failed:<stage>`. A consumer should then say that the rest of the repository was not looked at.
+Under `max_cost_usd`, exploring stops calling tools before half the limit, but a model call of unknown cost still ends
+the run with `over_budget`.
 
 ## The reviewed commit
 

@@ -5,7 +5,7 @@ Date: 2026-12-01
 Baseline: commit `5fd4b10a7` on `feat/agentic_code_review` (`pr_agent/commands/`, not `pr_agent/tools/`). Line numbers below were checked against it and must be re-checked before implementing. Note: `pyproject.toml` declares version `0.49.0`, not 0.51.0; the "v0.51.0" wording in earlier drafts must not be used as a reference point.
 Goal: a review agent that pulls the context it needs (codebase, Jira, Confluence, knowledge base) and uses it to judge the change, with findings tied to cited evidence.
 Scope: `/review` (PRReviewer) on webhook deployments (`github_app`, `gitlab_webhook`)
-Out of scope for now: `/ask`. `/improve` needs nothing of its own: it is an alias of `/review` (see open item 7). External knowledge sources (Jira/Confluence/KB via MCP) are phase 2 but their design is fixed here so phase 1 does not block them.
+Out of scope for now: `/ask` on webhook deployments (headless `ask` explores, for the question, with the same gate: `build_question_context`). `/improve` needs nothing of its own: it is an alias of `/review` (see open item 7). External knowledge sources (Jira/Confluence/KB via MCP) are phase 2 but their design is fixed here so phase 1 does not block them.
 
 ## Decisions (from design review)
 

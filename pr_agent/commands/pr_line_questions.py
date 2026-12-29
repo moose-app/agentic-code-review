@@ -6,8 +6,10 @@ from urllib.parse import unquote
 from jinja2 import StrictUndefined, select_autoescape
 from jinja2.sandbox import SandboxedEnvironment
 
+from pr_agent.algo.agentic.context import build_question_context, fit_question_context
 from pr_agent.algo.ai_handlers.base_ai_handler import BaseAiHandler
 from pr_agent.algo.ai_handlers.litellm_ai_handler import LiteLLMAIHandler
+from pr_agent.algo.artifacts import prompt_boundary_markers
 from pr_agent.algo.git_patch_processing import extract_hunk_lines_from_patch
 from pr_agent.algo.language_handler import build_language_file_matcher
 from pr_agent.algo.pr_processing import (
@@ -74,6 +76,7 @@ class PR_LineQuestions:
         self.patches_diff = None
         self.prediction = None
         self._repo_context = None
+        self._notes = ""  # from exploring the repository, headless only
 
     def _ensure_ai_handler(self):
         if self.ai_handler is None:
@@ -137,6 +140,9 @@ class PR_LineQuestions:
         if hunk_found:
             self._repo_context = await run_diff_preparation(build_repo_context, self.git_provider)
             self._ensure_ai_handler()
+            if current_headless_run() is not None:  # the hunk was found, so diff_files is set
+                self._notes = await build_question_context(
+                    self, diff_files, self.question_str, self.patch_with_lines, self.selected_lines)
             model_answer = await retry_with_fallback_models(self._get_prediction, model_type=ModelType.WEAK)
 
             should_resolve = False
@@ -325,5 +331,15 @@ class PR_LineQuestions:
                 self._repo_context_omitted = True
                 get_logger().warning("Repository instructions do not fit; keeping the existing line question context")
             else:
+                variables["repo_context"] = self._repo_context
                 fitted = replace(with_repo, optional_text=fitted.optional_text)
+        notes = getattr(self, "_notes", "")
+        if notes:
+            variables["conversation_history"] = fitted.optional_text
+            variables["agent_context_begin"], variables["agent_context_end"] = prompt_boundary_markers("PR_CONTEXT")
+            with_notes = fit_question_context(
+                budget, variables, notes, model, ai_handler=self.ai_handler,
+                default_output_tokens=OUTPUT_BUFFER_TOKENS_SOFT_THRESHOLD)
+            if with_notes:
+                fitted = replace(with_notes, optional_text=fitted.optional_text)
         return fitted

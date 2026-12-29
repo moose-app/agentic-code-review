@@ -171,7 +171,7 @@ See [Agentic review context](../core-abilities/agentic_review.md).
 
 | Key | Default | Description |
 | --- | --- | --- |
-| `enabled` | false | adds an agent_context block to /review; a repo may set it only when the host sets allow_repo_enable = true |
+| `enabled` | false | adds an agent_context block to /review and headless ask; a repo may set it only when the host sets allow_repo_enable = true |
 | `allow_repo_enable` | false | Host-only; lets a repo .pr_agent.toml set agentic_review.enabled |
 | `producer` | "changed_files" | Host-only; "changed_files" (head content of changed files) or "explore" (clone + tool-calling explorer) |
 | `context_max_tokens` | 12000 | Host-only; positive token cap for the agent_context block, also clipped to 25% of each model's input window |

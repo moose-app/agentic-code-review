@@ -2,20 +2,23 @@
 
 ``build_agent_context`` returns a text block injected into the review prompt as ``agent_context``. It is
 additive and fail-open: when the feature is off or anything goes wrong it returns ``""`` and the review
-proceeds diff-only.
+proceeds diff-only. A headless question gets its block from ``build_question_context``.
 """
 
 import re
 
 from pr_agent.algo.agentic.settings import PRODUCER_CHANGED_FILES, PRODUCER_EXPLORE, load_settings
+from pr_agent.algo.agentic.workspace import close_agentic_run
 from pr_agent.algo.file_filter import filter_ignored
 from pr_agent.algo.git_patch_processing import quote_diff_filename
 from pr_agent.algo.language_handler import filter_bad_extensions
+from pr_agent.algo.pr_processing import FallbackEligibleError
 from pr_agent.algo.setting_utils import _as_bool_setting
 from pr_agent.algo.token_budget import clip_tokens, get_max_tokens
 from pr_agent.algo.token_handler import TokenEncoder
 from pr_agent.algo.types import EDIT_TYPE
 from pr_agent.config_loader import get_settings
+from pr_agent.headless.state import current_headless_run, record_exploration
 from pr_agent.log import get_logger
 
 DEFAULT_CONTEXT_MAX_TOKENS = 12000
@@ -123,6 +126,63 @@ async def build_agent_context(reviewer, diff_files) -> str:
     except Exception:
         get_logger().warning("agentic_review: context build failed, continuing without it", exc_info=True)
         return ""
+
+
+def _record_outcome(outcome: str) -> None:
+    """Restate a finished exploration's outcome; "ok" means its notes are in the answer's prompt."""
+    run = current_headless_run()
+    if run is not None and run.exploration.get("outcome") in ("ok", "skipped:no_room"):
+        record_exploration({**run.exploration, "outcome": outcome})
+
+
+async def build_question_context(command, diff_files, question: str, hunk: str = "",
+                                 selected_lines: str = "") -> str:
+    """Return the explorer's notes for a headless ask or ask_line, or ``""``. Never raises.
+
+    Only the explorer answers a question: there is no changed-files fallback.
+    """
+    try:
+        if current_headless_run() is None or not is_enabled():
+            return ""
+        settings = load_settings()
+        if settings.producer != PRODUCER_EXPLORE:
+            return ""
+        files = _analyzable_files(diff_files)
+        if not files:
+            return ""
+        from pr_agent.algo.agentic.explore import build_explore_context
+
+        asked = {"question": question, "hunk": hunk, "selected_lines": selected_lines}
+        notes = await build_explore_context(command, files, settings, asked=asked)
+        if notes == "":
+            _record_outcome("skipped:no_notes")
+        return notes or ""
+    except Exception:
+        get_logger().warning("agentic_review: question context failed, answering without it", exc_info=True)
+        record_exploration({"outcome": "failed:explore"})
+        return ""
+    finally:
+        try:
+            await close_agentic_run(command)  # the notes are all the answer needs
+        except Exception:
+            get_logger().warning("agentic_review: removing the clone failed", exc_info=True)
+
+
+def fit_question_context(budget, variables: dict, notes: str, model: str, **fit_kwargs):
+    """Fit ``notes`` into the room ``model``'s prompt has left: ``(FittedPrompt, text)``, or ``None``."""
+    text = clip_agent_context(notes, model)
+    if not text:
+        return None
+    try:
+        fitted = budget.fit_prompt_variable(variables, "agent_context", text, **fit_kwargs)
+    except FallbackEligibleError:
+        fitted = None
+    # Without the notes' first lines, only the truncation marker fitted.
+    if fitted is None or not fitted.optional_text.startswith(text[:120]):
+        _record_outcome("skipped:no_room")
+        return None
+    _record_outcome("ok")
+    return fitted
 
 
 def _sections(text: str) -> list[str]:
