@@ -1,4 +1,4 @@
-"""The versioned JSON document a headless review writes (review_output.schema.json)."""
+"""The versioned JSON document a headless run writes (review_output.schema.json)."""
 
 import contextlib
 import json
@@ -10,7 +10,7 @@ import tempfile
 import threading
 from pathlib import Path
 
-SCHEMA_VERSION = "1.0"
+SCHEMA_VERSION = "1.1"
 SCHEMA_PATH = Path(__file__).with_name("review_output.schema.json")
 
 STATUS_OK = "ok"
@@ -79,11 +79,14 @@ def normalize_findings(review: dict) -> tuple[dict, int]:
 
 def build_output(status: str, *, pr_url: str, engine_version: str, run, duration_sec: float,
                  reviewed_commit: str | None = None, data: dict | None = None, error: dict | None = None,
-                 skip_reason: str | None = None, warnings=()) -> dict:
-    """Assemble the document. Every key is always present, so consumers never probe for one."""
+                 skip_reason: str | None = None, warnings=(), command: str = "review") -> dict:
+    """Assemble the document. Every key is always present, so consumers never probe for one.
+
+    ``command`` and ``answer`` appear only for ask.
+    """
     data, warnings = data or {}, list(warnings)
     review = None
-    if status == STATUS_OK:
+    if status == STATUS_OK and command == "review":
         review, dropped = normalize_findings(data.get("review") or {})
         if dropped:
             warnings.append("invalid_findings_dropped")
@@ -95,7 +98,7 @@ def build_output(status: str, *, pr_url: str, engine_version: str, run, duration
         warnings.append("cost_limit_exceeded")
     if status == STATUS_OK and (data.get("coverage") or {}).get("failed_chunks"):
         warnings.append("partial_review")
-    return {
+    document = {
         "schema_version": SCHEMA_VERSION,
         "status": status,
         "pr_url": pr_url,
@@ -118,6 +121,9 @@ def build_output(status: str, *, pr_url: str, engine_version: str, run, duration
         "skip_reason": skip_reason,
         "error": error,
     }
+    if command == "ask":
+        document |= {"command": command, "answer": data.get("answer")}
+    return document
 
 
 class OutputFile:

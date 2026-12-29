@@ -1,4 +1,4 @@
-"""Run one review, write one JSON document, exit with a code that names the outcome."""
+"""Run one review or question, write one JSON document, exit with a code that names the outcome."""
 
 import argparse
 import asyncio
@@ -20,11 +20,12 @@ from pr_agent.algo.agentic.sandbox import kill_running_commands
 from pr_agent.algo.run_output import get_version
 from pr_agent.config_loader import get_settings
 from pr_agent.headless import errors, output
+from pr_agent.headless.ask import Question, engine_request, read_input
 from pr_agent.headless.state import (
     ExtraConfigError,
     HeadCommitMismatchError,
-    HeadlessReviewError,
     HeadlessRun,
+    InvalidConfigError,
     headless_run,
 )
 from pr_agent.log import get_logger
@@ -36,10 +37,6 @@ HARD_STOP_GRACE_SEC = 30
 _COMMIT_RE = re.compile(r"[0-9a-f]{40}|[0-9a-f]{64}")
 
 
-class InvalidConfigError(HeadlessReviewError):
-    """A setting or argument this module read is unusable."""
-
-
 @dataclass(frozen=True)
 class Limits:
     total_timeout_sec: int
@@ -49,7 +46,7 @@ class Limits:
 
 @dataclass
 class Outcome:
-    data: dict | None = None  # the engine's structured review
+    data: dict | None = None  # the engine's structured review or answer
     reviewed_commit: str = ""
     skip_reason: str | None = None
     warnings: tuple[str, ...] = ()
@@ -58,10 +55,13 @@ class Outcome:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="python -m pr_agent.headless", allow_abbrev=False,
-        description="Review one GitLab merge request or GitHub pull request without publishing anything, "
-                    "and write the result as JSON.")
+        description="Review, or answer a question about, one GitLab merge request or GitHub pull request "
+                    "without publishing anything, and write the result as JSON.")
     parser.add_argument("--pr_url", required=True, help="URL of the GitLab merge request or GitHub pull request")
     parser.add_argument("--json-output", required=True, help="File that receives the result or the error")
+    parser.add_argument("--command", choices=("review", "ask"), default="review", help="What to run (default: review)")
+    parser.add_argument("--input-file", default=None,
+                        help="ask: JSON file {question, lines?: {path, start, end, side}}, at most 16 KB")
     parser.add_argument("--head-commit", default=None,
                         help="Full SHA to review (default: headless_review.head_commit, else the current head). "
                              "GitLab reviews it even if the merge request has moved on; "
@@ -169,8 +169,8 @@ def _loaded_provider(pr_url: str):
     return (context.get("git_provider") or {}).get(pr_url)
 
 
-async def _review(args, run: HeadlessRun, work_dir: str) -> Outcome:
-    """Run the engine's /review unpublished and collect its structured result; raise on any failure."""
+async def _run_engine(args, run: HeadlessRun, work_dir: str, question: Question | None) -> Outcome:
+    """Run the engine's /review, or /ask for a question, unpublished; raise on any failure."""
     from pr_agent.agent.pr_agent import PRAgent
     from pr_agent.agent.request_policy import RequestOutcome
     from pr_agent.algo.ai_handlers.litellm_helpers import (
@@ -182,16 +182,18 @@ async def _review(args, run: HeadlessRun, work_dir: str) -> Outcome:
     from pr_agent.algo.review_json_output import hosted_markdown_export, review_json_output_path
     from pr_agent.telemetry.remote_parent import remote_parent
 
-    review_path = os.path.join(work_dir, "review.json")
+    result_path = os.path.join(work_dir, "result.json")
     # Context variables, not reset: this coroutine owns the event loop's context.
     headless_run.set(run)
-    review_json_output_path.set(review_path)
+    review_json_output_path.set(result_path)
     # The existing "unpublished hosted review" mode: no progress, per-commit or configuration-error comments,
     # no incremental review and no push_outputs sinks.
     hosted_markdown_export.set(True)
-    inject_artifact_context()
-
-    request = ["review", *args.overrides, "--config.publish_output=false"]
+    if question is None:
+        inject_artifact_context()
+        request = ["review", *args.overrides, "--config.publish_output=false"]
+    else:
+        request = engine_request(question, args.overrides)  # no artifacts: the asker could have them quoted
     with remote_parent(args.traceparent, args.tracestate):
         result = await PRAgent().handle_request(args.pr_url, request, propagate_command_errors=True)
     if litellm_callbacks_registered():
@@ -201,8 +203,8 @@ async def _review(args, run: HeadlessRun, work_dir: str) -> Outcome:
     if result is RequestOutcome.SKIPPED:
         return Outcome(skip_reason="policy")
     data = None
-    if os.path.exists(review_path):
-        with open(review_path, encoding="utf-8") as fh:
+    if os.path.exists(result_path):
+        with open(result_path, encoding="utf-8") as fh:
             data = json.load(fh)
     # A refused call that only cost some chunks leaves a partial review, which is returned.
     partial = bool(data and (data.get("coverage") or {}).get("failed_chunks"))
@@ -213,10 +215,10 @@ async def _review(args, run: HeadlessRun, work_dir: str) -> Outcome:
     if result is not True or getattr(run.details, "command_failed", False):
         raise RuntimeError("the review failed without reporting an error")
     if data is None:
-        return Outcome(skip_reason="nothing_to_review")
+        return Outcome(skip_reason="lines_not_in_diff" if question and question.lines else "nothing_to_review")
 
     # The provider answers with the head of the diff the model was given, not with the requested commit.
-    reviewed_commit = _loaded_provider(args.pr_url).get_pr_head_sha()
+    reviewed_commit = data["head_sha"] if question else _loaded_provider(args.pr_url).get_pr_head_sha()
     if not reviewed_commit or (run.head_commit and reviewed_commit != run.head_commit):
         raise HeadCommitMismatchError(f"Reviewed {reviewed_commit or 'an unknown commit'}.")
     warnings = ("repo_config_invalid",) if run.config_error else ()
@@ -228,6 +230,7 @@ class _Job:
 
     def __init__(self, args, out: output.OutputFile, exit_process=os._exit):
         self.args, self.out, self._exit_process = args, out, exit_process
+        self.question: Question | None = None
         self.run = HeadlessRun()
         self.started = time.monotonic()
         self.work_dir = tempfile.mkdtemp(prefix="pr-agent-headless-")
@@ -235,7 +238,8 @@ class _Job:
     def finish(self, status: str, exit_code: int, **fields) -> int:
         document = output.build_output(
             status, pr_url=_without_userinfo(self.args.pr_url), engine_version=get_version(), run=self.run,
-            duration_sec=time.monotonic() - self.started, **fields)
+            duration_sec=time.monotonic() - self.started, command=getattr(self.args, "command", "review"),
+            **fields)
         return self.out.write(document, exit_code)
 
     def fail(self, error_type: str, error: BaseException | None = None) -> int:
@@ -263,7 +267,7 @@ class _Job:
         timeout = asyncio.timeout(limits.total_timeout_sec)
         try:
             async with timeout:
-                outcome = await _review(self.args, self.run, self.work_dir)
+                outcome = await _run_engine(self.args, self.run, self.work_dir, self.question)
         except Exception as error:
             if timeout.expired():
                 return self.fail(errors.TIMEOUT)
@@ -287,6 +291,10 @@ class _Job:
                 self.run.head_commit = _head_commit(self.args, settings)
                 limits = load_limits(settings)
                 _check_request(self.args)
+                if (self.args.command == "ask") != (self.args.input_file is not None):
+                    raise InvalidConfigError("--input-file is required with --command ask, and only then.")
+                if self.args.input_file is not None:
+                    self.question = read_input(self.args.input_file)
             except InvalidConfigError as error:
                 return self.fail(errors.INVALID_CONFIG, error)
             except ExtraConfigError as error:

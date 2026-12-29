@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Headless review output",
-  "description": "Written by python -m pr_agent.headless. A minor version only adds fields; a major version may change or remove them.",
+  "title": "Headless output",
+  "description": "Written by python -m pr_agent.headless. A minor version only adds fields and values; a major version may change or remove them.",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -9,7 +9,7 @@
     "coverage", "exploration", "usage", "cost", "duration_sec", "resources", "warnings", "skip_reason", "error"
   ],
   "properties": {
-    "schema_version": {"const": "1.0"},
+    "schema_version": {"const": "1.1"},
     "status": {"enum": ["ok", "skipped", "error"]},
     "pr_url": {"type": "string"},
     "requested_commit": {"$ref": "#/$defs/commit"},
@@ -18,7 +18,12 @@
       "$ref": "#/$defs/commit"
     },
     "engine_version": {"type": "string"},
-    "model": {"description": "Model that produced the review.", "type": ["string", "null"]},
+    "model": {"description": "Model that produced the review or answer.", "type": ["string", "null"]},
+    "command": {"description": "Present, with answer, only for --command ask.", "const": "ask"},
+    "answer": {
+      "description": "The model's answer, as written: neutralise it before posting. Set only when status is ok.",
+      "type": ["string", "null"]
+    },
     "review": {
       "description": "The model's review. Fields other than key_issues_to_review depend on the [pr_reviewer] settings.",
       "type": ["object", "null"],
@@ -93,7 +98,7 @@
       }
     },
     "warnings": {"type": "array", "items": {"enum": ["invalid_findings_dropped", "repo_config_invalid", "exploration_failed", "cost_limit_exceeded", "partial_review"]}},
-    "skip_reason": {"enum": ["policy", "nothing_to_review", null]},
+    "skip_reason": {"enum": ["policy", "nothing_to_review", "lines_not_in_diff", null]},
     "error": {
       "type": ["object", "null"],
       "additionalProperties": false,
@@ -110,24 +115,34 @@
       }
     }
   },
+  "dependentRequired": {"command": ["answer"], "answer": ["command"]},
   "allOf": [
     {
       "if": {"properties": {"status": {"const": "ok"}}},
       "then": {"properties": {
-        "review": {"type": "object"}, "reviewed_commit": {"type": "string"}, "error": {"type": "null"},
-        "skip_reason": {"type": "null"}
+        "reviewed_commit": {"type": "string"}, "error": {"type": "null"}, "skip_reason": {"type": "null"}
       }}
+    },
+    {
+      "if": {"properties": {"status": {"const": "ok"}}, "not": {"required": ["command"]}},
+      "then": {"properties": {"review": {"type": "object"}}}
+    },
+    {
+      "if": {"properties": {"status": {"const": "ok"}}, "required": ["command"]},
+      "then": {"properties": {"review": {"type": "null"}, "answer": {"type": "string"}}}
     },
     {
       "if": {"properties": {"status": {"const": "skipped"}}},
       "then": {"properties": {
-        "review": {"type": "null"}, "error": {"type": "null"}, "skip_reason": {"type": "string"}
+        "review": {"type": "null"}, "answer": {"type": "null"}, "error": {"type": "null"},
+        "skip_reason": {"type": "string"}
       }}
     },
     {
       "if": {"properties": {"status": {"const": "error"}}},
       "then": {"properties": {
-        "review": {"type": "null"}, "error": {"type": "object"}, "skip_reason": {"type": "null"}
+        "review": {"type": "null"}, "answer": {"type": "null"}, "error": {"type": "object"},
+        "skip_reason": {"type": "null"}
       }}
     }
   ],

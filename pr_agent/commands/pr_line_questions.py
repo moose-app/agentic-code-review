@@ -17,6 +17,7 @@ from pr_agent.algo.pr_processing import (
     run_diff_preparation,
 )
 from pr_agent.algo.repo_context import build_repo_context
+from pr_agent.algo.review_json_output import write_review_json_output
 from pr_agent.algo.run_details import init_run_details
 from pr_agent.algo.run_output import append_run_details
 from pr_agent.algo.skills_loader import get_skills_context
@@ -25,6 +26,8 @@ from pr_agent.algo.utils import ModelType, decode_user_text_args
 from pr_agent.commands.pr_questions import REPO_CONTEXT_OMITTED_NOTE, _sanitize_slash_commands
 from pr_agent.config_loader import get_settings, get_verbosity_level
 from pr_agent.git_providers import get_git_provider_for_command
+from pr_agent.headless.ask import answer_document
+from pr_agent.headless.state import UnreadableFileError, current_headless_run
 from pr_agent.log import get_logger
 
 
@@ -147,6 +150,12 @@ class PR_LineQuestions:
             if getattr(self, "_repo_context_omitted", False):
                 model_answer_sanitized += f"\n\n> {REPO_CONTEXT_OMITTED_NOTE}"
 
+            if current_headless_run() is not None:
+                answer = model_answer.strip()  # unsanitized, as ask's: the consumer posts it
+                if getattr(self, "_repo_context_omitted", False):
+                    answer += f"\n\n> {REPO_CONTEXT_OMITTED_NOTE}"
+                write_review_json_output(answer_document(self.git_provider, answer, lines_only=True))
+
             get_logger().info('Preparing answer...')
             if not get_settings().config.publish_output:
                 get_logger().info(f"Answer:\n{model_answer_sanitized}")
@@ -163,6 +172,10 @@ class PR_LineQuestions:
             else:
                 self.git_provider.publish_comment(answer_body)
         else:
+            if current_headless_run() is not None and any(
+                    file.filename == file_name and getattr(file, "content_fetch_failed", False)
+                    for file in self.git_provider.get_diff_files()):
+                raise UnreadableFileError("The file asked about could not be read.")
             get_logger().info("No hunk matched the requested range for "
                               f"'{file_name}'; skipping the /ask_line model call")
             # Without this the run is silent and the asker cannot tell us apart from a

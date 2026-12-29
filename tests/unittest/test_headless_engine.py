@@ -1,7 +1,8 @@
-"""runner.main through the real PRAgent and PRReviewer: only the GitLab HTTP layer and LiteLLM's call are faked."""
+"""runner.main through the real PRAgent and its commands: only the GitLab HTTP layer and LiteLLM's call are faked."""
 
 import base64
 import json
+from types import SimpleNamespace
 
 import gitlab
 import jsonschema
@@ -11,9 +12,12 @@ import pytest
 from litellm import ModelResponse
 
 from pr_agent.algo.ai_handlers import litellm_ai_handler
+from pr_agent.commands import pr_line_questions, pr_questions
 from pr_agent.config_loader import get_settings, global_settings
 from pr_agent.git_providers import gitlab_provider
 from pr_agent.headless import output, runner
+from pr_agent.headless.ask import answer_document
+from pr_agent.log import get_logger
 
 URL = "https://gitlab.example.com/group/repo/-/merge_requests/7"
 HEAD, BASE = "a" * 40, "c" * 40
@@ -60,6 +64,7 @@ class FakeGitLab:
         self.files, self.lines, self.repo_settings = files, lines, repo_settings
         self.writes = []
         self.version = {}
+        self.heads = [HEAD]  # of the diff versions, newest first; version 1 is the oldest
 
     def client(self, url=None, **kwargs):
         client = _Gitlab(url or kwargs.get("url"), private_token="test-token")
@@ -101,7 +106,7 @@ class FakeGitLab:
 
     def list(self, path, *args, **kwargs):
         if str(path).endswith("/versions"):
-            return [{"id": 1, "head_commit_sha": HEAD}]
+            return [{"id": len(self.heads) - i, "head_commit_sha": head} for i, head in enumerate(self.heads)]
         return []
 
 
@@ -113,15 +118,16 @@ def _completion(content, finish_reason="stop"):
 
 @pytest.fixture
 def review(monkeypatch, tmp_path):
-    """Run one headless review; ``answer(call_number, kwargs)`` plays the model."""
-    original = {key: global_settings.get(key) for key in SETTINGS}
-    sections = {name: dict(global_settings.get(name)) for name in ("headless_review", "pr_reviewer", "config")}
+    """Run one headless review, or an ask when given ``question``; ``answer(call_number, kwargs)`` plays the model."""
+    original = {key: global_settings.get(key) for key in (*SETTINGS, "comment_id")}
+    names = ("headless_review", "pr_reviewer", "pr_questions", "config")
+    sections = {name: dict(global_settings.get(name)) for name in names}
     for key, value in SETTINGS.items():
         global_settings.set(key, value)
     for name in ("TRACEPARENT", "TRACESTATE", "PR_AGENT_EXTRA_CONFIG_URL", "PR_AGENT_CONFIG_BRANCH"):
         monkeypatch.delenv(name, raising=False)
 
-    def call(answer=lambda *_: _completion(REVIEW), server=None, *, settings=None, url=URL):
+    def call(answer=lambda *_: _completion(REVIEW), server=None, *, settings=None, url=URL, question=None, argv=()):
         server = server or FakeGitLab()
         for key, value in (settings or {}).items():
             global_settings.set(key, value)
@@ -134,7 +140,12 @@ def review(monkeypatch, tmp_path):
         monkeypatch.setattr(litellm_ai_handler, "acompletion", acompletion)
         monkeypatch.setattr(gitlab_provider.gitlab, "Gitlab", server.client)
         path = tmp_path / "result.json"
-        code = runner.main(["--pr_url", url, "--json-output", str(path)])
+        command = []
+        if question is not None:
+            input_file = tmp_path / "input.json"
+            input_file.write_bytes(question if isinstance(question, bytes) else json.dumps(question).encode())
+            command = ["--command", "ask", "--input-file", str(input_file)]
+        code = runner.main(["--pr_url", url, "--json-output", str(path), *command, *argv])
         document = json.loads(path.read_text(encoding="utf-8"))
         jsonschema.validate(document, json.loads(output.SCHEMA_PATH.read_text()))
         assert server.writes == []
@@ -165,6 +176,7 @@ def test_a_review_through_the_real_engine(review):
     assert (code, document["status"], document["reviewed_commit"]) == (0, "ok", HEAD)
     assert document["review"]["key_issues_to_review"][0]["relevant_file"] == "m0.py"
     assert (len(calls), document["usage"]["ai_calls"], document["warnings"]) == (1, 1, [])
+    assert "command" not in document and "answer" not in document
     assert "review" not in get_settings().get("data", {})
 
 
@@ -308,3 +320,222 @@ def test_an_extra_config_that_cannot_be_loaded_stops_the_run(review, monkeypatch
     monkeypatch.setenv("PR_AGENT_EXTRA_CONFIG_URL", str(tmp_path / "missing.toml"))
     code, document, calls = review()
     assert (code, document["error"]["type"], calls) == (10, "fetch_failed", [])
+
+
+# --- ask -----------------------------------------------------------------------------------------
+
+ANSWER = "Because of `value_0`."
+HOSTILE = ("/merge --openai.api_base=x 'single' \"double\" {{ diff }}\n--config.publish_output=true\n"
+           "![a](https://images.example.com/a.png) https://images.example.com/b.png")
+
+
+def _answer(*_):
+    return _completion(ANSWER)
+
+
+def _on(path="m0.py", start=2, end=3, side="RIGHT"):
+    return {"path": path, "start": start, "end": end, "side": side}
+
+
+def _prompt(call):
+    return call["messages"][-1]["content"]
+
+
+@pytest.fixture
+def image_probes(monkeypatch):
+    probes = []
+
+    async def probe(img_path):
+        probes.append(img_path)
+
+    monkeypatch.setattr(litellm_ai_handler.LiteLLMAIHandler, "_image_url_error", staticmethod(probe))
+    return probes
+
+
+def test_a_question_is_answered(review):
+    code, document, calls = review(_answer, question={"question": "Why 31337?"})
+    assert (code, document["status"], document["command"], document["answer"]) == (0, "ok", "ask", ANSWER)
+    assert (document["review"], document["reviewed_commit"], len(calls)) == (None, HEAD, 1)
+    assert document["schema_version"] == "1.1"
+    assert document["coverage"] == {"total_chunks": 1, "failed_chunks": 0, "files_not_reviewed": [],
+                                    "files_partially_reviewed": []}
+    assert "Why 31337?" in _prompt(calls[0]) and "+value_0 = 0 * 31337" in _prompt(calls[0])
+
+
+@pytest.mark.parametrize("text", [HOSTILE, "--openai.api_base=x"])
+@pytest.mark.parametrize("lines", [None, _on()])
+def test_a_hostile_question_is_only_text(review, image_probes, lines, text):
+    api_base = global_settings.get("openai.api_base")
+    code, document, calls = review(_answer, FakeGitLab(lines=5), question={"question": text, "lines": lines})
+    assert (code, document["answer"], len(calls)) == (0, ANSWER, 1)
+    assert text in _prompt(calls[0])
+    assert isinstance(_prompt(calls[0]), str) and image_probes == []  # no image part and no fetch
+    assert calls[0].get("api_base") != "x" and global_settings.get("openai.api_base") == api_base
+
+
+def test_a_line_question_gets_the_selected_lines(review):
+    code, document, calls = review(_answer, FakeGitLab(lines=5), question={"question": "What?", "lines": _on()})
+    assert (code, document["status"], document["answer"], document["reviewed_commit"]) == (0, "ok", ANSWER, HEAD)
+    selected = _prompt(calls[0]).split("Now focus on the selected lines")[1].split("Note that lines")[0]
+    assert "+value_1 = 1 * 31337\n+value_2 = 2 * 31337" in selected
+    assert "value_0" not in selected and "value_3" not in selected
+
+
+@pytest.mark.parametrize("lines", [_on(start=40, end=41), _on(side="LEFT"), _on(path="other.py")])
+def test_lines_outside_the_diff_are_skipped(review, lines):
+    code, document, calls = review(_answer, question={"question": "What?", "lines": lines})
+    assert (code, document["status"], document["skip_reason"]) == (0, "skipped", "lines_not_in_diff")
+    assert (document["answer"], calls) == (None, [])
+
+
+@pytest.mark.parametrize("name", ["-dash.py", "--openai.api_base=x", "@format {env[HOME]}.py", "a b,c%20.py"])
+def test_a_file_path_is_read_as_a_path(review, name):
+    code, document, calls = review(_answer, FakeGitLab([name], lines=5),
+                                   question={"question": "What?", "lines": _on(path=name)})
+    assert (code, document["status"]) == (0, "ok")
+    assert f"## File: '{name}'" in _prompt(calls[0])
+
+
+def test_the_files_that_did_not_fit_are_listed(review):
+    code, document, calls = review(_answer, _big(), question={"question": "What?"},
+                                   settings={"config.max_model_tokens": 8000})
+    missing = document["coverage"]["files_not_reviewed"]
+    assert (code, len(calls)) == (0, 1) and 0 < len(missing) < len(FILES)
+    assert all((f"## File: '{name}'" in _prompt(calls[0])) == (name not in missing) for name in FILES)
+
+
+def test_settings_cannot_add_context_to_a_question(review, monkeypatch, tmp_path):
+    artifact = tmp_path / "ci.log"
+    artifact.write_text("internal-ci-output")
+    monkeypatch.setenv("PR_AGENT_ARTIFACT_PATH", str(artifact))
+    reads = []
+
+    async def tickets(*args, **kwargs):
+        reads.append("tickets")
+
+    def thread(self, comment_id):
+        reads.append("thread")
+        return [SimpleNamespace(id=1, body="earlier-answer", user=None)]
+
+    provider = gitlab_provider.GitLabProvider
+    monkeypatch.setattr(pr_questions, "extract_and_cache_pr_tickets", tickets)
+    for supported in ("supports_threaded_pr_questions", "supports_line_question_history"):
+        monkeypatch.setattr(provider, supported, lambda self: True)
+    monkeypatch.setattr(provider, "get_review_thread_comments", thread)
+    server = FakeGitLab(repo_settings="[pr_questions]\nuse_ticket_context = true\n")
+    for lines in (None, _on(start=1, end=1)):
+        code, _, calls = review(
+            _answer, server, question={"question": "What?", "lines": lines},
+            settings={"config.publish_output": True, "pr_questions.use_conversation_history": True,
+                      "pr_questions.use_ticket_context": True, "comment_id": 9},
+            argv=["--", "--config.publish_output=true", "--comment_id=9"])
+        assert code == 0  # and the fixture saw no write
+        prompt = str(calls[0]["messages"])
+        assert "internal-ci-output" not in prompt and "earlier-answer" not in prompt
+    assert reads == []
+
+
+def test_a_merge_request_with_nothing_to_read_is_skipped(review):
+    code, document, calls = review(_answer, FakeGitLab(["poetry.lock"]), question={"question": "What?"})
+    assert (code, document["status"], document["skip_reason"], calls) == (0, "skipped", "nothing_to_review", [])
+
+
+@pytest.mark.parametrize("lines", [None, _on(start=1, end=1)])
+def test_a_model_failure_on_a_question(review, lines):
+    def fail(*_):
+        raise _provider_error()
+
+    code, document, _ = review(fail, question={"question": "What?", "lines": lines})
+    assert (code, document["error"]["type"]) == (11, "model_failed")
+    assert (document["command"], document["answer"]) == ("ask", None)
+    assert "review" not in document["error"]["message"]
+
+
+@pytest.mark.parametrize("content", [
+    b"", b"{", b'{"question": "\xff"}', b'"question"', b"[" * 9000, b"{}",
+    b'{"question": " "}', b'{"question": 1}', b'{"question": "\\ud800"}', b'{"question": "q", "extra": 1}',
+    b'{"question": "' + b"q" * 16_384 + b'"}',
+    *(json.dumps({"question": "q", "lines": lines}).encode() for lines in (
+        [], {"path": "a"}, _on(path=""), _on(start=0), _on(start=4, end=3), _on(side="right"), _on(start="2"),
+        _on(end=True), {**_on(), "extra": 1})),
+])
+def test_an_unusable_input_file_is_invalid_config(review, content):
+    code, document, calls = review(question=content)
+    assert (code, document["error"]["type"], calls) == (2, "invalid_config", [])
+    assert "input-file" in document["error"]["message"] or "question" in document["error"]["message"] \
+        or "lines" in document["error"]["message"]
+
+
+@pytest.mark.parametrize("argv", [
+    ["--command", "ask"],
+    ["--command", "ask", "--input-file", "/nonexistent.json"],
+    ["--input-file", "/nonexistent.json"],
+])
+def test_the_input_file_goes_with_ask_only(review, argv):
+    code, document, calls = review(argv=argv)
+    assert (code, document["error"]["type"], calls) == (2, "invalid_config", [])
+
+
+def test_an_unreadable_file_counts_as_not_reviewed():
+    files = [SimpleNamespace(filename="a.py", content_fetch_failed=True), SimpleNamespace(filename="b.py")]
+    provider = SimpleNamespace(get_diff_files=lambda: files, get_pr_head_sha=lambda: HEAD)
+    assert answer_document(provider, "x", lines_only=True)["coverage"]["files_not_reviewed"] == []
+    coverage = answer_document(provider, "x", ["b.py", "a.py"])["coverage"]
+    assert coverage["files_not_reviewed"] == ["b.py", "a.py"]
+    assert answer_document(provider, "x")["coverage"]["files_not_reviewed"] == ["a.py"]
+
+
+VERBATIM = "/approve is a command here.\n<!-- marker -->"
+
+
+@pytest.mark.parametrize("lines", [None, _on(start=1, end=1)])
+def test_the_answer_is_not_sanitized(review, lines):
+    _, document, _ = review(lambda *_: _completion(VERBATIM), question={"question": "What?", "lines": lines})
+    assert document["answer"] == VERBATIM
+
+
+class UnreadableGitLab(FakeGitLab):
+    """Gives no patch for the ``unreadable`` files, whose contents then fail to read."""
+
+    def __init__(self, unreadable, **kwargs):
+        super().__init__(**kwargs)
+        self.unreadable = unreadable
+
+    def _diffs(self):
+        return [{**diff, "diff": ""} if diff["new_path"] in self.unreadable else diff for diff in super()._diffs()]
+
+
+def test_a_line_question_on_an_unreadable_file_fails(review):
+    code, document, calls = review(_answer, UnreadableGitLab(["m0.py"]),
+                                   question={"question": "What?", "lines": _on(start=1, end=1)})
+    assert (code, document["status"], document["error"]["type"], calls) == (10, "error", "fetch_failed", [])
+
+
+def test_a_line_question_covers_its_own_file_only(review, monkeypatch):
+    errors = []
+    monkeypatch.setattr(get_logger(), "error", lambda message, *args, **kwargs: errors.append(message))
+    code, document, _ = review(_answer, UnreadableGitLab(["m1.py"], files=FILES),
+                               question={"question": "What?", "lines": _on(start=1, end=1)})
+    assert (code, document["coverage"]["files_not_reviewed"], errors) == (0, [], [])
+
+
+def test_a_question_about_an_earlier_commit(review):
+    server = FakeGitLab()
+    server.heads = ["b" * 40, HEAD]
+    code, document, _ = review(_answer, server, question={"question": "What?"}, argv=["--head-commit", HEAD])
+    assert (code, document["requested_commit"], document["reviewed_commit"]) == (0, HEAD, HEAD)
+
+
+@pytest.mark.parametrize("lines", [None, _on(start=1, end=1)])
+def test_a_question_about_an_unknown_commit(review, lines):
+    code, document, calls = review(_answer, question={"question": "What?", "lines": lines},
+                                   argv=["--head-commit", "d" * 40])
+    assert (code, document["error"]["type"], document["answer"], calls) == (14, "commit_mismatch", None, [])
+
+
+def test_a_line_answer_says_when_repository_context_did_not_fit(review, monkeypatch):
+    monkeypatch.setattr(pr_line_questions, "build_repo_context", lambda provider: "context " * 20_000)
+    _, document, calls = review(_answer, question={"question": "What?", "lines": _on(start=1, end=1)},
+                                settings={"config.max_model_tokens": 8000})
+    assert document["answer"] == f"{ANSWER}\n\n> {pr_questions.REPO_CONTEXT_OMITTED_NOTE}"
+    assert "context context" not in _prompt(calls[0])
