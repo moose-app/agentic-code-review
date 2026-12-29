@@ -82,7 +82,7 @@ def build_output(status: str, *, pr_url: str, engine_version: str, run, duration
                  skip_reason: str | None = None, warnings=(), command: str = "review") -> dict:
     """Assemble the document. Every key is always present, so consumers never probe for one.
 
-    ``command`` and ``answer`` appear only for ask: a review's document stays as it was.
+    ``command`` and ``answer`` appear only for ask.
     """
     data, warnings = data or {}, list(warnings)
     review = None
