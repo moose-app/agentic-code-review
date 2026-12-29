@@ -17,6 +17,7 @@ from pr_agent.algo.pr_processing import (
     run_diff_preparation,
 )
 from pr_agent.algo.repo_context import build_repo_context
+from pr_agent.algo.review_json_output import write_review_json_output
 from pr_agent.algo.run_details import init_run_details
 from pr_agent.algo.run_output import append_run_details
 from pr_agent.algo.skills_loader import get_skills_context
@@ -25,6 +26,8 @@ from pr_agent.algo.utils import ModelType, decode_user_text_args
 from pr_agent.commands.pr_questions import REPO_CONTEXT_OMITTED_NOTE, _sanitize_slash_commands
 from pr_agent.config_loader import get_settings, get_verbosity_level
 from pr_agent.git_providers import get_git_provider_for_command
+from pr_agent.headless.ask import answer_document
+from pr_agent.headless.state import current_headless_run
 from pr_agent.log import get_logger
 
 
@@ -146,6 +149,12 @@ class PR_LineQuestions:
             model_answer_sanitized = _sanitize_slash_commands(model_answer.strip())
             if getattr(self, "_repo_context_omitted", False):
                 model_answer_sanitized += f"\n\n> {REPO_CONTEXT_OMITTED_NOTE}"
+
+            if current_headless_run() is not None:
+                answer = model_answer.strip()  # unsanitized, as ask's: the consumer posts it
+                if getattr(self, "_repo_context_omitted", False):
+                    answer += f"\n\n> {REPO_CONTEXT_OMITTED_NOTE}"
+                write_review_json_output(answer_document(self.git_provider, answer))
 
             get_logger().info('Preparing answer...')
             if not get_settings().config.publish_output:

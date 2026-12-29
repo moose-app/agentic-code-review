@@ -33,6 +33,8 @@ from pr_agent.commands.ticket_pr_compliance_check import (
 from pr_agent.config_loader import get_settings
 from pr_agent.git_providers import get_git_provider_for_command
 from pr_agent.git_providers.git_provider import get_main_pr_language
+from pr_agent.headless.ask import answer_document
+from pr_agent.headless.state import current_headless_run
 from pr_agent.log import get_logger
 from pr_agent.servers.help import HelpMessage
 
@@ -86,8 +88,11 @@ class PRQuestions:
                 "completion_tokens": details.completion_tokens,
                 "total_tokens": details.total_tokens,
             }
+        document = {"question": self.question_str, "answer": answer, "usage": usage}
+        if current_headless_run() is not None:
+            document |= answer_document(self.git_provider, answer, self.remaining_files)
         try:
-            write_review_json_output({"question": self.question_str, "answer": answer, "usage": usage})
+            write_review_json_output(document)
         except (OSError, TypeError, ValueError):
             # Keep the normal answer available; the CLI still reports the missing artifact.
             record_command_failure()
@@ -127,6 +132,7 @@ class PRQuestions:
         }
         self.patches_diff = None
         self.prediction = None
+        self.remaining_files: list[str] = []
         self.no_analyzable_files = False
         self._repo_context: str | None = None
         self._ticket_context_loaded = False
@@ -174,7 +180,8 @@ class PRQuestions:
                 # No model was called, so there are no run details to report.
                 answer = self._no_analyzable_files_note()
                 note = self._prepare_no_analyzable_files_answer()
-                self._write_json_output(answer)
+                if current_headless_run() is None:  # headless reports a skip, not the note
+                    self._write_json_output(answer)
                 if get_settings().config.publish_output:
                     await self._publish_answer_with_sinks(note, answer)
                 else:
@@ -252,6 +259,8 @@ class PRQuestions:
 
     def identify_image_in_comment(self):
         img_path = ''
+        if current_headless_run() is not None:  # the model's provider would fetch the URL
+            return img_path
         markdown_image = re.search(
             r'!\[[^\[\]\n]*\]\(\s*(https://[^\s)]+)', self.question_str, re.IGNORECASE
         )
@@ -398,7 +407,8 @@ class PRQuestions:
             else:
                 variables["repo_context"] = self._repo_context
 
-        if _as_bool_setting(get_settings().pr_questions.get("use_ticket_context", False)):
+        if (current_headless_run() is None
+                and _as_bool_setting(get_settings().pr_questions.get("use_ticket_context", False))):
             if not self._ticket_context_loaded:
                 try:
                     await extract_and_cache_pr_tickets(self.git_provider, self.vars, enabled=True, use_cache=False)
@@ -439,6 +449,7 @@ class PRQuestions:
                 f"The complete packed question diff does not fit the token limit for {model}"
             )
         self.patches_diff = patches_diff
+        self.remaining_files = remaining_files_list
         self._attempt_system_prompt = fitted.system_prompt
         self._attempt_user_prompt = fitted.user_prompt
         self._attempt_variables = variables

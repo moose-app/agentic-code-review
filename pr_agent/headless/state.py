@@ -13,6 +13,10 @@ class HeadlessReviewError(Exception):
     """A failure headless mode detects itself. Its message is safe to report: it never quotes external text."""
 
 
+class InvalidConfigError(HeadlessReviewError):
+    """A setting, argument or input file headless mode read is unusable."""
+
+
 class HeadCommitMismatchError(HeadlessReviewError):
     """The commit that was asked for is not the commit that can be, or was, reviewed."""
 

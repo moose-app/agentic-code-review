@@ -23,9 +23,32 @@ python -m pr_agent.headless \
 | --- | --- |
 | `--pr_url` | The merge or pull request. Required. Its scheme, host and port must be those of the provider's web URL (`gitlab.url`, or the one `github.base_url` belongs to), with no user name. |
 | `--json-output` | File that receives the result, or the error. Its directory must be writable. Required. |
+| `--command` | `review` (default) or [`ask`](#asking-a-question). |
+| `--input-file` | The question, for `--command ask`, and only then. |
 | `--head-commit` | Commit to review. Default: `headless_review.head_commit`, else the merge request's head when the run starts. |
 | `--traceparent`, `--tracestate` | The caller's W3C trace context. Default: the `TRACEPARENT` and `TRACESTATE` environment variables. |
 | after `--` | `--section.key=value` overrides, with the same host-only restrictions as other commands. |
+
+## Asking a question
+
+`--command ask` answers one question about the merge or pull request, as [`/ask`](../commands/ask.md) does: one model
+call over the diff, or over the selected lines.
+
+```bash
+printf '%s' '{"question": "Why is the retry limit 3?", "lines": {"path": "src/a.py", "start": 10, "end": 12, "side": "RIGHT"}}' > /work/input.json
+python -m pr_agent.headless --command ask --input-file /work/input.json \
+  --pr_url=<MR URL> --head-commit=<full SHA> --json-output=/work/result.json
+```
+
+The input file is UTF-8 JSON of at most 16 KB, without other keys; anything else is `invalid_config`. `lines` is
+optional: `path` is the file's path after the change, `start` and `end` are inclusive line numbers, and `side` is `LEFT`
+(the old file) or `RIGHT` (the new one). The question reaches the prompt as text, apart from surrounding whitespace: it
+is not split into arguments or applied as a setting, and no image URL in it is passed to the model. Whatever the settings
+say, nothing is published, and neither earlier comments, linked tickets nor CI artifacts are read.
+
+The output has `command: "ask"` and `answer`, and `review` is null. A review's output has neither key. The answer is the
+model's text, unsanitized: neutralise it before posting. `coverage.files_not_reviewed` lists the files that did not fit
+the prompt or could not be read; a question about lines looks at their file only. Ask uses `config.model_weak` when set.
 
 ## The reviewed commit
 
@@ -92,7 +115,7 @@ version only adds fields, so ignore fields you do not know.
 | `status` | Exit code | Content |
 | --- | --- | --- |
 | `ok` | 0 | `review` holds the result, with the findings in `review.key_issues_to_review`. With the `partial_review` warning, some chunks of a large diff failed or were refused: see `coverage.failed_chunks`. |
-| `skipped` | 0 | `skip_reason` is `policy` (the repository's ignore rules) or `nothing_to_review`. |
+| `skipped` | 0 | `skip_reason` is `policy` (the repository's ignore rules), `nothing_to_review`, or, for a question about lines, `lines_not_in_diff`. |
 | `error` | see below | `error` holds `type`, `exit_code`, `message`, `causes` and `http_status`. |
 
 | `error.type` | Exit code | Meaning |
