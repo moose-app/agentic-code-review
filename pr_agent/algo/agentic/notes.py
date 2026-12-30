@@ -41,6 +41,12 @@ def _is_citation(path: str, repo_dir: str) -> bool:
     return _resolve(repo_dir, path) is not None
 
 
+def has_citation(text: str, repo_dir: str = "") -> bool:
+    """Whether ``text`` cites a location. Without the clone, a path needs a letter, so ``10:30`` is none."""
+    return any(_is_citation(path, repo_dir) if repo_dir else any(char.isalpha() for char in path)
+               for path, _, _ in _CITATION.findall(text))
+
+
 def verify_citations(notes: str, repo_dir: str) -> tuple[str, int]:
     """Drop note lines citing a ``path:line`` that does not exist in the clone, and bullets that cite nothing.
 

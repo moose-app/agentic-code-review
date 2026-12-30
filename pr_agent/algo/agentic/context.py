@@ -7,6 +7,7 @@ proceeds diff-only. A headless question gets its block from ``build_question_con
 
 import re
 
+from pr_agent.algo.agentic.notes import has_citation
 from pr_agent.algo.agentic.settings import PRODUCER_CHANGED_FILES, PRODUCER_EXPLORE, load_settings
 from pr_agent.algo.agentic.workspace import close_agentic_run
 from pr_agent.algo.file_filter import filter_ignored
@@ -23,6 +24,9 @@ from pr_agent.log import get_logger
 
 DEFAULT_CONTEXT_MAX_TOKENS = 12000
 MODEL_WINDOW_SHARE = 0.25
+# The block is measured with the context tokenizer and the request with the model's: shrink until it fits.
+AGENT_CONTEXT_FIT_ATTEMPTS = 4
+AGENT_CONTEXT_SHRINK = 0.8
 _HEADER = "Full content of changed files at the PR head (line-numbered):"
 _SECTION_PREFIX = "File: "
 # Every content line starts with a line number, so a section boundary cannot occur inside a file.
@@ -129,9 +133,9 @@ async def build_agent_context(reviewer, diff_files) -> str:
 
 
 def _record_outcome(outcome: str) -> None:
-    """Restate a finished exploration's outcome; "ok" means its notes are in the answer's prompt."""
+    """Restate the outcome of an exploration that gave notes; "ok" means they are in the answer's prompt."""
     run = current_headless_run()
-    if run is not None and run.exploration.get("outcome") in ("ok", "skipped:no_room"):
+    if run is not None and run.exploration.get("outcome") in ("ok", "skipped:no_room", "skipped:no_answer"):
         record_exploration({**run.exploration, "outcome": outcome})
 
 
@@ -148,14 +152,16 @@ async def build_question_context(command, diff_files, question: str, hunk: str =
         if settings.producer != PRODUCER_EXPLORE:
             return ""
         files = _analyzable_files(diff_files)
-        if not files:
-            return ""
+        if not any(file.patch for file in files):
+            return ""  # the question gets no answer call, e.g. a rename-only change
         from pr_agent.algo.agentic.explore import build_explore_context
 
         asked = {"question": question, "hunk": hunk, "selected_lines": selected_lines}
         notes = await build_explore_context(command, files, settings, asked=asked)
         if notes == "":
             _record_outcome("skipped:no_notes")
+        elif notes:
+            _record_outcome("skipped:no_answer")  # until fit_question_context puts them in a prompt
         return notes or ""
     except Exception:
         get_logger().warning("agentic_review: question context failed, answering without it", exc_info=True)
@@ -169,20 +175,32 @@ async def build_question_context(command, diff_files, question: str, hunk: str =
 
 
 def fit_question_context(budget, variables: dict, notes: str, model: str, **fit_kwargs):
-    """Fit ``notes`` into the room ``model``'s prompt has left: ``(FittedPrompt, text)``, or ``None``."""
+    """Fit ``notes``, cut at line boundaries, into the room ``model``'s prompt has left.
+
+    Returns ``(FittedPrompt, text)``, or ``None`` when no cited line fits.
+    """
     text = clip_agent_context(notes, model)
-    if not text:
-        return None
+    fit_kwargs["require_full_text"] = True
     try:
-        fitted = budget.fit_prompt_variable(variables, "agent_context", text, **fit_kwargs)
+        limit = budget.input_token_limit(fit_kwargs["default_output_tokens"],
+                                         preserve_minimum=fit_kwargs.get("preserve_minimum", False))
+        # A one-character block counts the wrapper the template puts around the notes.
+        room = limit - budget.fit_prompt_variable(variables, "agent_context", ".", **fit_kwargs).input_tokens
+        for _ in range(AGENT_CONTEXT_FIT_ATTEMPTS):
+            candidate = clip_agent_context_tokens(text, room)
+            if not has_citation(candidate):
+                break
+            try:
+                fitted = budget.fit_prompt_variable(variables, "agent_context", candidate, **fit_kwargs)
+            except FallbackEligibleError:
+                room = int(room * AGENT_CONTEXT_SHRINK)
+                continue
+            _record_outcome("ok")
+            return fitted
     except FallbackEligibleError:
-        fitted = None
-    # Without the notes' first lines, only the truncation marker fitted.
-    if fitted is None or not fitted.optional_text.startswith(text[:120]):
-        _record_outcome("skipped:no_room")
-        return None
-    _record_outcome("ok")
-    return fitted
+        pass  # not even the wrapper fits
+    _record_outcome("skipped:no_room")
+    return None
 
 
 def _sections(text: str) -> list[str]:

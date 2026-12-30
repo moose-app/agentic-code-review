@@ -13,7 +13,7 @@ from jinja2.sandbox import SandboxedEnvironment
 
 from pr_agent.algo.agentic.codegraph import IndexUnavailable, build_index, dependents_seed
 from pr_agent.algo.agentic.loop import Budget, explore
-from pr_agent.algo.agentic.notes import verify_citations
+from pr_agent.algo.agentic.notes import has_citation, verify_citations
 from pr_agent.algo.agentic.settings import AgenticSettings
 from pr_agent.algo.agentic.tools import CODEGRAPH_TOOLS, ToolContext, ToolRegistry
 from pr_agent.algo.agentic.workspace import get_agentic_run
@@ -224,6 +224,7 @@ async def _explore(reviewer, run, files, settings: AgenticSettings, model: str, 
         "completion_tokens": budget.completion_tokens, "tool_calls": result.tool_calls,
         "citations_dropped": dropped, "tool_log": registry.log,
     })
-    if not notes:
+    # A question's notes need a cited fact: headings and "found nothing" prose are none.
+    if not notes or (asked and not has_citation(notes, run.repo_dir)):
         return ""
     return clip_tokens(f"{NOTES_HEADER}\n\n{notes}", settings.context_max_tokens, delete_last_line=True)

@@ -13,6 +13,7 @@ import openai
 import pytest
 from litellm import ModelResponse
 
+from pr_agent.algo.agentic import context as context_module
 from pr_agent.algo.agentic import explore as explore_module
 from pr_agent.algo.ai_handlers import litellm_ai_handler
 from pr_agent.commands import pr_line_questions, pr_questions
@@ -651,6 +652,8 @@ def test_an_untrusted_author_is_not_explored(review, clones):
 @pytest.mark.parametrize("answer, settings, outcome", [
     (_raise(_provider_error()), EXPLORE, "failed:explore"),
     (_explorer(notes="- no location"), EXPLORE, "skipped:no_notes"),
+    (_explorer(notes="## Facts\n- no location"), EXPLORE, "skipped:no_notes"),
+    (_explorer(notes="I found nothing relevant at 10:30."), EXPLORE, "skipped:no_notes"),
     (_answer, {**EXPLORE, "agentic_review.tool_calling": "off"}, "skipped:tool_calling"),
 ])
 def test_exploration_that_gives_nothing_leaves_the_question_as_before(review, clones, answer, settings, outcome):
@@ -688,3 +691,55 @@ def test_nothing_is_cloned_when_no_model_answers(review, clones):
         server = FakeGitLab(["poetry.lock"])
         _, document, calls = review(_answer, server, question=question, settings=EXPLORE)
         assert (document["status"], calls, clones) == ("skipped", [], [])
+
+
+def test_nothing_is_explored_without_a_patch(review, clones):
+    server = FakeGitLab()
+    renamed = [dict(diff, diff="", new_file=False, renamed_file=True, old_path="old.py") for diff in server._diffs()]
+    server.version = {"diffs": renamed}
+    request = server.request
+    same = {"content": base64.b64encode(b"value = 1\n").decode()}  # at both commits: a pure rename
+    server.request = lambda verb, path, *args, **kwargs: (
+        _Response(same) if "/repository/files/m0" in str(path) or "/repository/files/old" in str(path)
+        else request(verb, path, *args, **kwargs))
+    _, document, calls = review(_explorer(), server, question={"question": "What?"}, settings=EXPLORE)
+    assert (document["status"], document["exploration"], calls, clones) == ("skipped", None, [], [])
+
+
+def test_notes_no_answer_call_holds_are_not_ok(review, clones, monkeypatch):
+    monkeypatch.setattr(pr_questions, "_get_question_diff", lambda *args, **kwargs: ("", []))
+    _, document, _ = review(_explorer(), question={"question": "What?"}, settings=EXPLORE)
+    assert (document["status"], document["exploration"]["outcome"]) == ("skipped", "skipped:no_answer")
+
+
+# A diff of this many lines leaves an 8000-token prompt less room than the notes' 25% cap, as (general, line).
+# A few dozen lines more and the diff itself no longer fits.
+CROWDED = [(None, 480), (_on(start=1, end=1), 420)]
+
+
+@pytest.mark.parametrize("lines, diff_lines", CROWDED)
+def test_notes_are_cut_at_a_line_to_the_room_left(review, clones, monkeypatch, lines, diff_lines):
+    capped, clip = [], context_module.clip_agent_context
+    monkeypatch.setattr(context_module, "clip_agent_context", lambda *a: capped.append(clip(*a)) or capped[-1])
+    facts = [f"- fact {i} `lib/caller.py:1`" for i in range(3000)]
+    _, document, calls = review(_explorer("\n".join(["## Facts", *facts])), FakeGitLab(lines=diff_lines),
+                                question={"question": "What?", "lines": lines},
+                                settings={**EXPLORE, "config.max_model_tokens": 8000})
+    assert document["exploration"]["outcome"] == "ok"
+    kept = [line for line in _prompt(calls[-1]).splitlines() if line.startswith("- fact")]
+    assert 0 < len(kept) < capped[-1].count("- fact") and kept == facts[:len(kept)]
+
+
+@pytest.mark.parametrize("lines, diff_lines", CROWDED)
+def test_notes_without_a_whole_cited_line_are_left_out(review, clones, lines, diff_lines):
+    notes = "## Facts\n- " + "a long fact " * 400 + "`lib/caller.py:1`"
+    small = {**EXPLORE, "config.max_model_tokens": 8000}
+    question = {"question": "What?", "lines": lines}
+    _, roomy, _ = review(_explorer(notes), FakeGitLab(lines=50), question=question, settings=small)
+    assert roomy["exploration"]["outcome"] == "ok"  # the line is under the cap
+    _, document, calls = review(_explorer(notes), FakeGitLab(lines=diff_lines), question=question, settings=small)
+    assert (document["status"], document["exploration"]["outcome"]) == ("ok", "skipped:no_room")
+    assert f"+value_{diff_lines - 1} = " in _prompt(calls[-1])  # the room was short, with the diff whole
+    off = review(_answer, FakeGitLab(lines=diff_lines), question=question,
+                 settings={**small, "agentic_review.enabled": False})
+    assert calls[-1]["messages"] == off[2][-1]["messages"]

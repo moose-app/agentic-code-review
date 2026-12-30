@@ -15,6 +15,7 @@ from pr_agent.algo.agentic import (
     clip_agent_context_tokens,
     select_agent_context_for_diff,
 )
+from pr_agent.algo.agentic.context import AGENT_CONTEXT_FIT_ATTEMPTS, AGENT_CONTEXT_SHRINK
 from pr_agent.algo.agentic.workspace import close_agentic_run
 from pr_agent.algo.ai_handlers.base_ai_handler import BaseAiHandler
 from pr_agent.algo.ai_handlers.litellm_ai_handler import LiteLLMAIHandler
@@ -154,10 +155,6 @@ from pr_agent.log import get_logger
 from pr_agent.servers.help import HelpMessage
 
 MAX_REVIEW_COVERAGE_FILES = 50
-# Fitting the agentic block into the room a review call leaves: verify attempts, and the shrink per failed one.
-AGENT_CONTEXT_FIT_ATTEMPTS = 4
-AGENT_CONTEXT_SHRINK = 0.8
-
 # Include the older "Review effort: 3/5" and "Review effort [1-5]: 3" spellings.
 _REVIEW_EFFORT_LABEL_RE = re.compile(r"review effort(?::? [1-5]/5| \[1-5\]: [1-5])")
 

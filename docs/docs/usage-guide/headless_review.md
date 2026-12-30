@@ -67,8 +67,10 @@ people who may read the repository ask, and redact the answer before posting it.
 
 The exploration takes at most `explore_timeout_sec`, at most half of `total_timeout_sec`; the rest is left for the
 answer. `exploration.outcome` is `ok` when its notes reached the answer's prompt. Otherwise the question is answered
-from the diff: `skipped:<reason>`, including `skipped:no_notes` (it found or cited nothing) and `skipped:no_room` (the
-notes did not fit), or `failed:<stage>`. A consumer should then say that the rest of the repository was not looked at.
+from the diff: `skipped:<reason>`, including `skipped:no_notes` (it found or cited nothing), `skipped:no_room` (no cited
+line of the notes fit) and `skipped:no_answer` (no answer call was made to hold them), or `failed:<stage>`. A consumer
+should then say that the rest of the repository was not looked at. Nothing is explored, and `exploration` is null, when
+no file the question can read has a patch.
 Under `max_cost_usd`, exploring stops calling tools before half the limit, but a model call of unknown cost still ends
 the run with `over_budget`.
 
