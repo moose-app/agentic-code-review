@@ -5,9 +5,10 @@ from urllib.parse import urlparse
 
 from starlette_context import context
 
+from pr_agent.algo.agentic.context import build_question_context, fit_question_context
 from pr_agent.algo.ai_handlers.base_ai_handler import BaseAiHandler
 from pr_agent.algo.ai_handlers.litellm_ai_handler import LiteLLMAIHandler
-from pr_agent.algo.artifacts import get_artifact_context
+from pr_agent.algo.artifacts import get_artifact_context, prompt_boundary_markers
 from pr_agent.algo.comment_identity import escape_hidden_markers, format_pr_questions_header
 from pr_agent.algo.git_patch_processing import quote_diff_filename
 from pr_agent.algo.pr_processing import (
@@ -136,6 +137,8 @@ class PRQuestions:
         self.no_analyzable_files = False
         self._repo_context: str | None = None
         self._ticket_context_loaded = False
+        self._notes = ""  # from exploring the repository, headless only
+        self.cited_locations = set()  # the citations of the notes
 
     def parse_args(self, args):
         return decode_user_text_args(args)
@@ -158,6 +161,10 @@ class PRQuestions:
             img_path = self.identify_image_in_comment()
             if img_path:
                 get_logger().debug("Image path identified", artifact=img_path)
+
+            if current_headless_run() is not None:
+                diff_files = await run_diff_preparation(self.git_provider.get_diff_files)
+                self._notes = await build_question_context(self, diff_files, self.question_str)
 
             try:
                 await retry_with_fallback_models(self._prepare_prediction, model_type=ModelType.WEAK)
@@ -435,6 +442,16 @@ class PRQuestions:
                 except FallbackEligibleError:
                     # Even the omission notice is optional; retain the original question context.
                     get_logger().debug("Linked tickets do not fit; keeping the existing question context")
+
+        notes = getattr(self, "_notes", "")
+        if notes:
+            variables["agent_context_begin"], variables["agent_context_end"] = prompt_boundary_markers("PR_CONTEXT")
+            fitted_notes = fit_question_context(
+                budget, variables, notes, self.cited_locations, model, ai_handler=self.ai_handler,
+                default_output_tokens=OUTPUT_BUFFER_TOKENS_HARD_THRESHOLD, preserve_minimum=True,
+                image_path=image_path)
+            if fitted_notes:
+                variables["agent_context"] = fitted_notes.optional_text
 
         diff_args = dict(
             ai_handler=self.ai_handler,

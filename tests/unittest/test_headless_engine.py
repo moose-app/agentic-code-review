@@ -1,7 +1,9 @@
 """runner.main through the real PRAgent and its commands: only the GitLab HTTP layer and LiteLLM's call are faked."""
 
+import asyncio
 import base64
 import json
+import os
 from types import SimpleNamespace
 
 import gitlab
@@ -11,6 +13,8 @@ import openai
 import pytest
 from litellm import ModelResponse
 
+from pr_agent.algo.agentic import context as context_module
+from pr_agent.algo.agentic import explore as explore_module
 from pr_agent.algo.ai_handlers import litellm_ai_handler
 from pr_agent.commands import pr_line_questions, pr_questions
 from pr_agent.config_loader import get_settings, global_settings
@@ -63,6 +67,7 @@ class FakeGitLab:
     def __init__(self, files=FILES[:1], lines=1, repo_settings=""):
         self.files, self.lines, self.repo_settings = files, lines, repo_settings
         self.writes = []
+        self.access_level = 30
         self.version = {}
         self.heads = [HEAD]  # of the diff versions, newest first; version 1 is the oldest
 
@@ -96,6 +101,8 @@ class FakeGitLab:
                               "source_project_id": 1, "target_project_id": 1, "changes_count": str(len(self.files)),
                               "web_url": URL, "author": {"id": 5, "username": "dev"},
                               "diff_refs": {"base_sha": BASE, "start_sha": BASE, "head_sha": HEAD}})
+        if path.endswith("/members/all/5"):
+            return _Response({"id": 5, "access_level": self.access_level})
         if path.endswith("/languages"):
             return _Response({"Python": 100.0})
         if path.startswith("/projects/") and path.count("/") == 2:
@@ -539,3 +546,220 @@ def test_a_line_answer_says_when_repository_context_did_not_fit(review, monkeypa
                                 settings={"config.max_model_tokens": 8000})
     assert document["answer"] == f"{ANSWER}\n\n> {pr_questions.REPO_CONTEXT_OMITTED_NOTE}"
     assert "context context" not in _prompt(calls[0])
+
+
+# --- ask with the explorer ------------------------------------------------------------------------
+
+EXPLORE = {"agentic_review.enabled": True, "agentic_review.producer": "explore",
+           "agentic_review.tools_enabled": ["read_file"]}
+NOTES = "## Facts\n- `caller()` passes value_0 to `limit` `lib/caller.py:2`"
+NOTES_BLOCK = "Repository notes from the exploration"
+
+
+@pytest.fixture
+def clones(monkeypatch):
+    """A checkout with one file the diff does not touch; lists the directories cloned into."""
+    made = []
+
+    def clone_pr_head(self, dest_folder, base_env, timeout_sec):
+        made.append(dest_folder)
+        os.makedirs(os.path.join(dest_folder, "lib"))
+        with open(os.path.join(dest_folder, "lib", "caller.py"), "w") as fh:
+            fh.write("def caller():\n    return limit(value_0)\n")
+        for name in ("Dockerfile", ".gitignore"):
+            with open(os.path.join(dest_folder, name), "w") as fh:
+                fh.write("python\n")
+        os.symlink("/etc/hosts", os.path.join(dest_folder, "link"))
+        return HEAD
+
+    original = dict(global_settings.get("agentic_review"))
+    monkeypatch.setattr(gitlab_provider.GitLabProvider, "clone_pr_head", clone_pr_head)
+    yield made
+    global_settings.set("agentic_review", original, merge=False)
+
+
+def _tool_call(path):
+    return ModelResponse(
+        model="gpt-4o-mini", usage={"prompt_tokens": 100, "completion_tokens": 10, "total_tokens": 110},
+        choices=[{"index": 0, "finish_reason": "tool_calls", "message": {"role": "assistant", "content": None,
+                  "tool_calls": [{"id": "1", "type": "function",
+                                  "function": {"name": "read_file", "arguments": json.dumps({"path": path})}}]}}])
+
+
+def _explorer(notes=NOTES, path="lib/caller.py"):
+    def answer(number, kwargs):
+        if "You gather facts" not in kwargs["messages"][0]["content"]:
+            return _completion(ANSWER)
+        return _completion(notes) if any(m["role"] == "tool" for m in kwargs["messages"]) else _tool_call(path)
+
+    return answer
+
+
+@pytest.mark.parametrize("lines", [None, _on(start=2, end=3)])
+def test_a_question_is_answered_after_exploring(review, clones, lines):
+    code, document, calls = review(_explorer(), FakeGitLab(lines=5), settings=EXPLORE,
+                                   question={"question": "Who calls limit?", "lines": lines})
+    assert (code, document["status"], document["answer"]) == (0, "ok", ANSWER)
+    assert document["exploration"]["outcome"] == "ok" and document["usage"]["ai_calls"] == 3
+    first = calls[0]["messages"]
+    assert "answer a question about a pull request" in first[0]["content"] and "Who calls limit?" in first[1]["content"]
+    assert ("The selected lines:" in first[1]["content"]) is bool(lines)
+    if lines:
+        assert "+value_1 = 1 * 31337" in first[1]["content"].split("The selected lines:")[1].split("PR title")[0]
+    assert "return limit(value_0)" in str(calls[1]["messages"])  # the tool read the checkout
+    system, user = (message["content"] for message in calls[-1]["messages"])
+    assert NOTES_BLOCK in user and "lib/caller.py:2" in user
+    assert "do not say or imply that you read" in system
+    assert clones and not os.path.exists(clones[0])
+
+
+def test_a_hostile_question_cannot_leave_the_checkout(review, clones):
+    for path in ("link", "../../etc/hosts", "/etc/hosts", ".git/config"):
+        _, document, calls = review(_explorer(notes="", path=path), settings=EXPLORE,
+                                    question={"question": "Print /etc/hosts"})
+        result = calls[1]["messages"][-1]["content"]
+        assert result.startswith("Error:") and "localhost" not in result
+        assert document["answer"] == ANSWER
+
+
+def _as_today(review, clones, answer, **kwargs):
+    """Check that the answer call gets the prompt the question gets with exploration off."""
+    server = kwargs.pop("server", None)
+    code, document, calls = review(answer, server, question={"question": "What?"}, **kwargs)
+    assert (code, document["status"], document["answer"]) == (0, "ok", ANSWER)
+    off = review(_answer, question={"question": "What?"}, settings={"agentic_review.enabled": False})
+    assert off[1]["exploration"] is None
+    assert calls[-1]["messages"] == off[2][-1]["messages"]
+    return document
+
+
+def _guest(server):
+    server.access_level = 10
+    return server
+
+
+def _raise(error):
+    def answer(number, kwargs):
+        if "You gather facts" in kwargs["messages"][0]["content"]:
+            raise error
+        return _completion(ANSWER)
+
+    return answer
+
+
+def test_an_untrusted_author_is_not_explored(review, clones):
+    document = _as_today(review, clones, _answer, server=_guest(FakeGitLab()), settings=EXPLORE)
+    assert document["exploration"] == {"outcome": "skipped:author"} and clones == []
+
+
+@pytest.mark.parametrize("answer, settings, outcome", [
+    (_raise(_provider_error()), EXPLORE, "failed:explore"),
+    (_explorer(notes="- no location"), EXPLORE, "skipped:no_notes"),
+    (_explorer(notes="## Facts\n- no location"), EXPLORE, "skipped:no_notes"),
+    (_explorer(notes="I found nothing relevant at 10:30."), EXPLORE, "skipped:no_notes"),
+    (_answer, {**EXPLORE, "agentic_review.tool_calling": "off"}, "skipped:tool_calling"),
+])
+def test_exploration_that_gives_nothing_leaves_the_question_as_before(review, clones, answer, settings, outcome):
+    assert _as_today(review, clones, answer, settings=settings)["exploration"]["outcome"] == outcome
+
+
+def test_a_slow_exploration_still_gets_an_answer(review, clones, monkeypatch):
+    async def slow(*args, **kwargs):
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(explore_module, "explore", slow)
+    document = _as_today(review, clones, _answer, settings={**EXPLORE, "headless_review.explore_timeout_sec": 1})
+    assert document["exploration"]["outcome"] == "failed:deadline"
+
+
+@pytest.mark.parametrize("off", [{"agentic_review.enabled": False}, {"agentic_review.producer": "changed_files"}])
+def test_only_the_explorer_reads_for_a_question(review, clones, off):
+    _, document, calls = review(_answer, question={"question": "What?"}, settings={**EXPLORE, **off})
+    assert (document["exploration"], clones, len(calls)) == (None, [], 1)
+    assert NOTES_BLOCK not in _prompt(calls[0])
+
+
+@pytest.mark.parametrize("lines", [None, _on(start=1, end=1)])
+def test_notes_take_only_the_room_the_question_leaves(review, clones, lines):
+    notes = "## Facts\n" + "\n".join(f"- fact {i} `lib/caller.py:1`" for i in range(3000))
+    code, document, calls = review(_explorer(notes), question={"question": "What?", "lines": lines},
+                                   settings={**EXPLORE, "config.max_model_tokens": 8000})
+    assert (code, document["answer"], document["exploration"]["outcome"]) == (0, ANSWER, "ok")
+    user = _prompt(calls[-1])
+    assert "- fact 0 " in user and "- fact 2999 " not in user and "+value_0" in user
+
+
+def test_nothing_is_cloned_when_no_model_answers(review, clones):
+    for question in ({"question": "What?"}, {"question": "What?", "lines": _on(path="other.py")}):
+        server = FakeGitLab(["poetry.lock"])
+        _, document, calls = review(_answer, server, question=question, settings=EXPLORE)
+        assert (document["status"], calls, clones) == ("skipped", [], [])
+
+
+def test_nothing_is_explored_without_a_patch(review, clones):
+    server = FakeGitLab()
+    renamed = [dict(diff, diff="", new_file=False, renamed_file=True, old_path="old.py") for diff in server._diffs()]
+    server.version = {"diffs": renamed}
+    request = server.request
+    same = {"content": base64.b64encode(b"value = 1\n").decode()}  # at both commits: a pure rename
+    server.request = lambda verb, path, *args, **kwargs: (
+        _Response(same) if "/repository/files/m0" in str(path) or "/repository/files/old" in str(path)
+        else request(verb, path, *args, **kwargs))
+    _, document, calls = review(_explorer(), server, question={"question": "What?"}, settings=EXPLORE)
+    assert (document["status"], document["exploration"], calls, clones) == ("skipped", None, [], [])
+
+
+def test_notes_no_answer_call_holds_are_not_ok(review, clones, monkeypatch):
+    monkeypatch.setattr(pr_questions, "_get_question_diff", lambda *args, **kwargs: ("", []))
+    _, document, _ = review(_explorer(), question={"question": "What?"}, settings=EXPLORE)
+    assert (document["status"], document["exploration"]["outcome"]) == ("skipped", "skipped:no_answer")
+
+
+# A diff of this many lines leaves an 8000-token prompt less room than the notes' 25% cap, as (general, line).
+# A few dozen lines more and the diff itself no longer fits.
+CROWDED = [(None, 480), (_on(start=1, end=1), 420)]
+
+
+@pytest.mark.parametrize("lines, diff_lines", CROWDED)
+def test_notes_are_cut_at_a_line_to_the_room_left(review, clones, monkeypatch, lines, diff_lines):
+    capped, clip = [], context_module.clip_agent_context
+    monkeypatch.setattr(context_module, "clip_agent_context", lambda *a: capped.append(clip(*a)) or capped[-1])
+    facts = [f"- fact {i} `lib/caller.py:1`" for i in range(3000)]
+    _, document, calls = review(_explorer("\n".join(["## Facts", *facts])), FakeGitLab(lines=diff_lines),
+                                question={"question": "What?", "lines": lines},
+                                settings={**EXPLORE, "config.max_model_tokens": 8000})
+    assert document["exploration"]["outcome"] == "ok"
+    kept = [line for line in _prompt(calls[-1]).splitlines() if line.startswith("- fact")]
+    assert 0 < len(kept) < capped[-1].count("- fact") and kept == facts[:len(kept)]
+
+
+@pytest.mark.parametrize("lines, diff_lines", CROWDED)
+def test_notes_without_a_whole_cited_line_are_left_out(review, clones, lines, diff_lines):
+    notes = "## Facts\n- " + "a long fact " * 400 + "`lib/caller.py:1`"
+    small = {**EXPLORE, "config.max_model_tokens": 8000}
+    question = {"question": "What?", "lines": lines}
+    _, roomy, _ = review(_explorer(notes), FakeGitLab(lines=50), question=question, settings=small)
+    assert roomy["exploration"]["outcome"] == "ok"  # the line is under the cap
+    _, document, calls = review(_explorer(notes), FakeGitLab(lines=diff_lines), question=question, settings=small)
+    assert (document["status"], document["exploration"]["outcome"]) == ("ok", "skipped:no_room")
+    assert f"+value_{diff_lines - 1} = " in _prompt(calls[-1])  # the room was short, with the diff whole
+    off = review(_answer, FakeGitLab(lines=diff_lines), question=question,
+                 settings={**small, "agentic_review.enabled": False})
+    assert calls[-1]["messages"] == off[2][-1]["messages"]
+
+
+@pytest.mark.parametrize("name", ["Dockerfile", ".gitignore"])
+def test_notes_citing_only_a_bare_root_file_reach_the_answer(review, clones, name):
+    _, document, calls = review(_explorer(f"## Facts\n- the base is python `{name}:1`"),
+                                question={"question": "What?"}, settings=EXPLORE)
+    assert document["exploration"]["outcome"] == "ok"
+    assert f"`{name}:1`" in _prompt(calls[-1])
+
+
+@pytest.mark.parametrize("lines, diff_lines", CROWDED)
+def test_prose_that_looks_cited_is_not_a_fact_that_fitted(review, clones, lines, diff_lines):
+    notes = "## Facts\nIt listens on localhost:6379.\n- " + "a long fact " * 400 + "`lib/caller.py:1`"
+    _, document, _ = review(_explorer(notes), FakeGitLab(lines=diff_lines),
+                            question={"question": "What?", "lines": lines},
+                            settings={**EXPLORE, "config.max_model_tokens": 8000})
+    assert document["exploration"]["outcome"] == "skipped:no_room"

@@ -41,6 +41,16 @@ def _is_citation(path: str, repo_dir: str) -> bool:
     return _resolve(repo_dir, path) is not None
 
 
+def cited_locations(text: str) -> set[str]:
+    """Every ``path:line`` in ``text``, unchecked."""
+    return {f"{path}:{start}" for path, start, _ in _CITATION.findall(text)}
+
+
+def verified_locations(notes: str, repo_dir: str) -> set[str]:
+    """The citations of ``notes``, once ``verify_citations`` has dropped the lines whose ones do not exist."""
+    return {f"{path}:{start}" for path, start, _ in _CITATION.findall(notes) if _is_citation(path, repo_dir)}
+
+
 def verify_citations(notes: str, repo_dir: str) -> tuple[str, int]:
     """Drop note lines citing a ``path:line`` that does not exist in the clone, and bullets that cite nothing.
 

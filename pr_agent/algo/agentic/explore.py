@@ -13,7 +13,7 @@ from jinja2.sandbox import SandboxedEnvironment
 
 from pr_agent.algo.agentic.codegraph import IndexUnavailable, build_index, dependents_seed
 from pr_agent.algo.agentic.loop import Budget, explore
-from pr_agent.algo.agentic.notes import verify_citations
+from pr_agent.algo.agentic.notes import verified_locations, verify_citations
 from pr_agent.algo.agentic.settings import AgenticSettings
 from pr_agent.algo.agentic.tools import CODEGRAPH_TOOLS, ToolContext, ToolRegistry
 from pr_agent.algo.agentic.workspace import get_agentic_run
@@ -27,6 +27,7 @@ from pr_agent.log import get_logger
 
 SEMAPHORE_WAIT_SEC = 5
 DIFF_MAX_TOKENS = 8000
+HUNK_MAX_TOKENS = 4000
 DESCRIPTION_MAX_TOKENS = 1500
 NOTES_HEADER = "Notes from a read-only exploration of the repository at the PR head:"
 # Leave room after exploration for the review call itself inside the webhook worker's timeout.
@@ -83,10 +84,12 @@ def _diff_text(files) -> str:
 
 
 def render_prompts(reviewer, files, settings: AgenticSettings, seed: str = "",
-                   codegraph: bool = False, index_tools: tuple[str, ...] | None = None) -> tuple[str, str]:
+                   codegraph: bool = False, index_tools: tuple[str, ...] | None = None,
+                   asked: dict | None = None) -> tuple[str, str]:
+    """The explorer's prompts for a review, or for ``asked``: {question, hunk, selected_lines}."""
     # The prompt names only the index tools that are registered; without a list, all of them count as offered.
     offered = tuple(index_tools) if index_tools is not None else (CODEGRAPH_TOOLS if codegraph else ())
-    prompts = get_settings().agentic_review_prompt
+    prompts = get_settings().agentic_question_prompt if asked else get_settings().agentic_review_prompt
     reviewer_vars = getattr(reviewer, "vars", {}) or {}
     variables = {
         "title": reviewer_vars.get("title") or "",
@@ -104,7 +107,15 @@ def render_prompts(reviewer, files, settings: AgenticSettings, seed: str = "",
         # Roughly 1.3 tokens per word, leaving headroom under the context cap.
         "max_note_words": max(100, settings.context_max_tokens // 2),
     }
-    for name in ("title", "description", "diff"):
+    names = ["title", "description", "diff"]
+    if asked:
+        variables |= {
+            "question": asked["question"],  # never clipped: the caller bounds it
+            "hunk": clip_tokens(asked["hunk"], HUNK_MAX_TOKENS),
+            "selected_lines": clip_tokens(asked["selected_lines"], HUNK_MAX_TOKENS),
+        }
+        names += ["question", "hunk", "selected_lines"]
+    for name in names:
         variables[f"{name}_begin"], variables[f"{name}_end"] = prompt_boundary_markers(f"PR_{name.upper()}")
     environment = SandboxedEnvironment(undefined=StrictUndefined)
     return (environment.from_string(prompts.system).render(variables),
@@ -122,7 +133,8 @@ async def _show_progress(reviewer) -> None:
     await asyncio.to_thread(edit_comment_safely, provider, comment, body, label="review progress")
 
 
-async def build_explore_context(reviewer, files, settings: AgenticSettings) -> str | None:
+async def build_explore_context(reviewer, files, settings: AgenticSettings,
+                                asked: dict | None = None) -> str | None:
     model = settings.model or get_settings().config.model
     reason = await gate_reason(reviewer, settings, model)
     if reason is not None:
@@ -144,7 +156,7 @@ async def build_explore_context(reviewer, files, settings: AgenticSettings) -> s
         stats = {"producer": "explore", "outcome": "ok"}
         try:
             run.notes = await asyncio.wait_for(
-                _explore(reviewer, run, files, settings, model, started, stats), settings.max_wall_clock_sec)
+                _explore(reviewer, run, files, settings, model, started, stats, asked), settings.max_wall_clock_sec)
         except TimeoutError:
             stats["outcome"] = "failed:deadline"
             run.notes = ""
@@ -182,7 +194,8 @@ async def _index(ctx: ToolContext, settings: AgenticSettings, deadline: float, s
     return stats["index"] == "ok"
 
 
-async def _explore(reviewer, run, files, settings: AgenticSettings, model: str, started: float, stats: dict) -> str:
+async def _explore(reviewer, run, files, settings: AgenticSettings, model: str, started: float, stats: dict,
+                   asked: dict | None = None) -> str:
     deadline = started + settings.max_wall_clock_sec
     await _show_progress(reviewer)
     stats["failed_stage"] = "clone"
@@ -200,7 +213,8 @@ async def _explore(reviewer, run, files, settings: AgenticSettings, model: str, 
     stats.update({"seed_files": len(seed.splitlines()), "seed_chars": len(seed)})
     system, user = render_prompts(reviewer, files, settings, seed=seed,
                                   codegraph=any(name in registry.tools for name in CODEGRAPH_TOOLS),
-                                  index_tools=tuple(name for name in CODEGRAPH_TOOLS if name in registry.tools))
+                                  index_tools=tuple(name for name in CODEGRAPH_TOOLS if name in registry.tools),
+                                  asked=asked)
     budget = Budget(settings.max_iterations, settings.max_total_tokens, deadline)
     result = await explore(reviewer.ai_handler, model, system, user, registry, budget)
     stats.pop("failed_stage", None)
@@ -210,6 +224,10 @@ async def _explore(reviewer, run, files, settings: AgenticSettings, model: str, 
         "completion_tokens": budget.completion_tokens, "tool_calls": result.tool_calls,
         "citations_dropped": dropped, "tool_log": registry.log,
     })
-    if not notes:
+    # A question's notes need a cited fact: headings and "found nothing" prose are none.
+    cited = verified_locations(notes, run.repo_dir) if asked else set()
+    if not notes or (asked and not cited):
         return ""
+    if asked:
+        reviewer.cited_locations = cited  # checked here: the clone is gone when the notes are fitted
     return clip_tokens(f"{NOTES_HEADER}\n\n{notes}", settings.context_max_tokens, delete_last_line=True)
