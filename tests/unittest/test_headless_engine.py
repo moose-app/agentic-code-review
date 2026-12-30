@@ -15,6 +15,7 @@ from litellm import ModelResponse
 
 from pr_agent.algo.agentic import context as context_module
 from pr_agent.algo.agentic import explore as explore_module
+from pr_agent.algo.agentic.notes import has_citation
 from pr_agent.algo.ai_handlers import litellm_ai_handler
 from pr_agent.commands import pr_line_questions, pr_questions
 from pr_agent.config_loader import get_settings, global_settings
@@ -743,3 +744,9 @@ def test_notes_without_a_whole_cited_line_are_left_out(review, clones, lines, di
     off = review(_answer, FakeGitLab(lines=diff_lines), question=question,
                  settings={**small, "agentic_review.enabled": False})
     assert calls[-1]["messages"] == off[2][-1]["messages"]
+
+
+@pytest.mark.parametrize("text, cited", [("see lib/caller.py:1", True), ("see setup.py:3-4", True),
+                                         ("at 10:30, on localhost:6379 with python:3", False)])
+def test_a_citation_without_the_clone_needs_a_path(text, cited):
+    assert has_citation(text) is cited

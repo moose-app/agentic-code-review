@@ -42,8 +42,11 @@ def _is_citation(path: str, repo_dir: str) -> bool:
 
 
 def has_citation(text: str, repo_dir: str = "") -> bool:
-    """Whether ``text`` cites a location. Without the clone, a path needs a letter, so ``10:30`` is none."""
-    return any(_is_citation(path, repo_dir) if repo_dir else any(char.isalpha() for char in path)
+    """Whether ``text`` cites a location.
+
+    Without the clone, a path needs a directory or an extension, so ``10:30`` and ``localhost:6379`` are none.
+    """
+    return any(_is_citation(path, repo_dir) if repo_dir else "/" in path or "." in path.lstrip(".")
                for path, _, _ in _CITATION.findall(text))
 
 
