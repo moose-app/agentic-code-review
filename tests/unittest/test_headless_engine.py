@@ -15,7 +15,6 @@ from litellm import ModelResponse
 
 from pr_agent.algo.agentic import context as context_module
 from pr_agent.algo.agentic import explore as explore_module
-from pr_agent.algo.agentic.notes import has_citation
 from pr_agent.algo.ai_handlers import litellm_ai_handler
 from pr_agent.commands import pr_line_questions, pr_questions
 from pr_agent.config_loader import get_settings, global_settings
@@ -567,6 +566,9 @@ def clones(monkeypatch):
         os.makedirs(os.path.join(dest_folder, "lib"))
         with open(os.path.join(dest_folder, "lib", "caller.py"), "w") as fh:
             fh.write("def caller():\n    return limit(value_0)\n")
+        for name in ("Dockerfile", ".gitignore"):
+            with open(os.path.join(dest_folder, name), "w") as fh:
+                fh.write("python\n")
         os.symlink("/etc/hosts", os.path.join(dest_folder, "link"))
         return HEAD
 
@@ -746,7 +748,18 @@ def test_notes_without_a_whole_cited_line_are_left_out(review, clones, lines, di
     assert calls[-1]["messages"] == off[2][-1]["messages"]
 
 
-@pytest.mark.parametrize("text, cited", [("see lib/caller.py:1", True), ("see setup.py:3-4", True),
-                                         ("at 10:30, on localhost:6379 with python:3", False)])
-def test_a_citation_without_the_clone_needs_a_path(text, cited):
-    assert has_citation(text) is cited
+@pytest.mark.parametrize("name", ["Dockerfile", ".gitignore"])
+def test_notes_citing_only_a_bare_root_file_reach_the_answer(review, clones, name):
+    _, document, calls = review(_explorer(f"## Facts\n- the base is python `{name}:1`"),
+                                question={"question": "What?"}, settings=EXPLORE)
+    assert document["exploration"]["outcome"] == "ok"
+    assert f"`{name}:1`" in _prompt(calls[-1])
+
+
+@pytest.mark.parametrize("lines, diff_lines", CROWDED)
+def test_prose_that_looks_cited_is_not_a_fact_that_fitted(review, clones, lines, diff_lines):
+    notes = "## Facts\nIt listens on localhost:6379.\n- " + "a long fact " * 400 + "`lib/caller.py:1`"
+    _, document, _ = review(_explorer(notes), FakeGitLab(lines=diff_lines),
+                            question={"question": "What?", "lines": lines},
+                            settings={**EXPLORE, "config.max_model_tokens": 8000})
+    assert document["exploration"]["outcome"] == "skipped:no_room"

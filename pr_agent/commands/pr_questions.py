@@ -138,6 +138,7 @@ class PRQuestions:
         self._repo_context: str | None = None
         self._ticket_context_loaded = False
         self._notes = ""  # from exploring the repository, headless only
+        self.cited_locations = set()  # the citations of the notes
 
     def parse_args(self, args):
         return decode_user_text_args(args)
@@ -446,7 +447,7 @@ class PRQuestions:
         if notes:
             variables["agent_context_begin"], variables["agent_context_end"] = prompt_boundary_markers("PR_CONTEXT")
             fitted_notes = fit_question_context(
-                budget, variables, notes, model, ai_handler=self.ai_handler,
+                budget, variables, notes, self.cited_locations, model, ai_handler=self.ai_handler,
                 default_output_tokens=OUTPUT_BUFFER_TOKENS_HARD_THRESHOLD, preserve_minimum=True,
                 image_path=image_path)
             if fitted_notes:

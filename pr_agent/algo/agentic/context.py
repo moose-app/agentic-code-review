@@ -7,7 +7,7 @@ proceeds diff-only. A headless question gets its block from ``build_question_con
 
 import re
 
-from pr_agent.algo.agentic.notes import has_citation
+from pr_agent.algo.agentic.notes import cited_locations
 from pr_agent.algo.agentic.settings import PRODUCER_CHANGED_FILES, PRODUCER_EXPLORE, load_settings
 from pr_agent.algo.agentic.workspace import close_agentic_run
 from pr_agent.algo.file_filter import filter_ignored
@@ -174,7 +174,7 @@ async def build_question_context(command, diff_files, question: str, hunk: str =
             get_logger().warning("agentic_review: removing the clone failed", exc_info=True)
 
 
-def fit_question_context(budget, variables: dict, notes: str, model: str, **fit_kwargs):
+def fit_question_context(budget, variables: dict, notes: str, cited: set[str], model: str, **fit_kwargs):
     """Fit ``notes``, cut at line boundaries, into the room ``model``'s prompt has left.
 
     Returns ``(FittedPrompt, text)``, or ``None`` when no cited line fits.
@@ -188,7 +188,7 @@ def fit_question_context(budget, variables: dict, notes: str, model: str, **fit_
         room = limit - budget.fit_prompt_variable(variables, "agent_context", ".", **fit_kwargs).input_tokens
         for _ in range(AGENT_CONTEXT_FIT_ATTEMPTS):
             candidate = clip_agent_context_tokens(text, room)
-            if not has_citation(candidate):
+            if not cited & cited_locations(candidate):
                 break
             try:
                 fitted = budget.fit_prompt_variable(variables, "agent_context", candidate, **fit_kwargs)

@@ -77,6 +77,7 @@ class PR_LineQuestions:
         self.prediction = None
         self._repo_context = None
         self._notes = ""  # from exploring the repository, headless only
+        self.cited_locations = set()  # the citations of the notes
 
     def _ensure_ai_handler(self):
         if self.ai_handler is None:
@@ -338,7 +339,7 @@ class PR_LineQuestions:
             variables["conversation_history"] = fitted.optional_text
             variables["agent_context_begin"], variables["agent_context_end"] = prompt_boundary_markers("PR_CONTEXT")
             with_notes = fit_question_context(
-                budget, variables, notes, model, ai_handler=self.ai_handler,
+                budget, variables, notes, self.cited_locations, model, ai_handler=self.ai_handler,
                 default_output_tokens=OUTPUT_BUFFER_TOKENS_SOFT_THRESHOLD)
             if with_notes:
                 fitted = replace(with_notes, optional_text=fitted.optional_text)
